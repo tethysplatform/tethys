@@ -196,7 +196,7 @@ class BasemapImageAdmin(admin.ModelAdmin):
                 ):
                     # Use the original file to adjust its placement, not the mosaic
                     entry["image_url"] = reverse(
-                        "basemaps:original_image", args=[image.pk, source.pk]
+                        "basemaps:original_image_source", args=[source.pk]
                     )
                 overlay["sources"].append(entry)
 

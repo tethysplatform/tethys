@@ -8,13 +8,19 @@ from tethys_apps.models import TethysApp
 from tethys_basemaps.forms import (
     BasemapCaptureForm,
     BasemapImageForm,
+    BasemapImageSourceForm,
     TethysAppBasemapsForm,
 )
-from tethys_basemaps.models import BasemapCapture, BasemapImage, PortalBasemapSource
+from tethys_basemaps.models import (
+    BasemapCapture,
+    BasemapImage,
+    BasemapImageSource,
+    PortalBasemapSource,
+)
 
 
 def clean_georeference(raw):
-    form = BasemapImageForm()
+    form = BasemapImageSourceForm()
     form.cleaned_data = {"georeference": raw}
     return form.clean_georeference()
 
@@ -69,17 +75,19 @@ def test_tethys_app_basemaps_form_no_initial_for_new_app(db):
     assert form.fields["portal_basemaps"].initial is None
 
 
-def test_basemap_image_form_init_no_georeference():
-    form = BasemapImageForm(instance=BasemapImage())
+def test_basemap_image_source_form_init_no_georeference():
+    form = BasemapImageSourceForm(instance=BasemapImageSource())
 
     assert "georeference" not in form.initial
     assert form._saved_georeference == (None, None)
 
 
-def test_basemap_image_form_init_with_georeference():
-    instance = BasemapImage(georeference_epsg=4326, georeference_bounds=[0, 0, 1, 1])
+def test_basemap_image_source_form_init_with_georeference():
+    instance = BasemapImageSource(
+        georeference_epsg=4326, georeference_bounds=[0, 0, 1, 1]
+    )
 
-    form = BasemapImageForm(instance=instance)
+    form = BasemapImageSourceForm(instance=instance)
 
     assert json.loads(form.initial["georeference"]) == {
         "epsg": 4326,
@@ -88,10 +96,10 @@ def test_basemap_image_form_init_with_georeference():
     assert form._saved_georeference == (4326, [0, 0, 1, 1])
 
 
-def test_basemap_image_form_init_defaults_epsg():
-    instance = BasemapImage(georeference_bounds=[0, 0, 1, 1])
+def test_basemap_image_source_form_init_defaults_epsg():
+    instance = BasemapImageSource(georeference_bounds=[0, 0, 1, 1])
 
-    form = BasemapImageForm(instance=instance)
+    form = BasemapImageSourceForm(instance=instance)
 
     assert json.loads(form.initial["georeference"])["epsg"] == 3857
 
@@ -150,49 +158,57 @@ def test_clean_georeference_flipped():
 
 
 def test_georeference_changed():
-    instance = BasemapImage(georeference_epsg=4326, georeference_bounds=[0, 0, 1, 1])
-    form = BasemapImageForm(instance=instance)
+    instance = BasemapImageSource(
+        georeference_epsg=4326, georeference_bounds=[0, 0, 1, 1]
+    )
+    form = BasemapImageSourceForm(instance=instance)
     form.cleaned_data = {"georeference": {"epsg": 4326, "bounds": [0, 0, 2, 2]}}
 
     assert form.georeference_changed is True
 
 
 def test_georeference_not_changed():
-    instance = BasemapImage(georeference_epsg=4326, georeference_bounds=[0, 0, 1, 1])
-    form = BasemapImageForm(instance=instance)
+    instance = BasemapImageSource(
+        georeference_epsg=4326, georeference_bounds=[0, 0, 1, 1]
+    )
+    form = BasemapImageSourceForm(instance=instance)
     form.cleaned_data = {"georeference": {"epsg": 4326, "bounds": [0, 0, 1, 1]}}
 
     assert form.georeference_changed is False
 
 
 def test_georeference_changed_no_georeference():
-    form = BasemapImageForm(instance=BasemapImage())
+    form = BasemapImageSourceForm(instance=BasemapImageSource())
     form.cleaned_data = {"georeference": None}
 
     assert form.georeference_changed is False
 
 
-def test_basemap_image_form_save(db):
+def test_basemap_image_source_form_save(db):
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource(basemap=image, source_file="original/test.png")
     data = {
-        "name": "Test Image",
+        "order": "0",
         "georeference": json.dumps({"epsg": 4326, "bounds": [0, 0, 1, 1]}),
     }
-    form = BasemapImageForm(data=data)
+    form = BasemapImageSourceForm(data=data, instance=source)
     assert form.is_valid(), form.errors
 
     instance = form.save()
 
-    saved = BasemapImage.objects.get(pk=instance.pk)
+    saved = BasemapImageSource.objects.get(pk=instance.pk)
     assert saved.georeference_epsg == 4326
     assert saved.georeference_bounds == [0.0, 0.0, 1.0, 1.0]
 
 
-def test_basemap_image_form_save_no_commit(db):
+def test_basemap_image_source_form_save_no_commit(db):
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource(basemap=image, source_file="original/test.png")
     data = {
-        "name": "Test Image",
+        "order": "0",
         "georeference": json.dumps({"epsg": 4326, "bounds": [0, 0, 1, 1]}),
     }
-    form = BasemapImageForm(data=data)
+    form = BasemapImageSourceForm(data=data, instance=source)
     assert form.is_valid(), form.errors
 
     instance = form.save(commit=False)
@@ -201,8 +217,12 @@ def test_basemap_image_form_save_no_commit(db):
     assert instance.georeference_epsg == 4326
 
 
-def test_basemap_image_form_save_without_georeference(db):
-    form = BasemapImageForm(data={"name": "Test Image"})
+def test_basemap_image_source_form_save_without_georeference(db):
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource(basemap=image, source_file="original/test.png")
+    form = BasemapImageSourceForm(
+        data={"order": "0", "georeference": ""}, instance=source
+    )
     assert form.is_valid(), form.errors
 
     instance = form.save(commit=False)
