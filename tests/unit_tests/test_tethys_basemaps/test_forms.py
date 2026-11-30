@@ -7,7 +7,6 @@ from django.conf import settings
 from tethys_apps.models import TethysApp
 from tethys_basemaps.forms import (
     BasemapCaptureForm,
-    BasemapImageForm,
     BasemapImageSourceForm,
     TethysAppBasemapsForm,
 )
