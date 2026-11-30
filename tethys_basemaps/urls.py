@@ -18,9 +18,9 @@ urlpatterns = [
         name="image_tile",
     ),
     path(
-        "images/<int:image_id>/sources/<int:source_id>/",
-        views.original_image,
-        name="original_image",
+        "images/sources/<int:source_id>/",
+        views.original_image_source,
+        name="original_image_source",
     ),
     path("images/<int:image_id>/cancel/", views.image_cancel, name="image_cancel"),
     path("captures/upload/", views.capture_upload, name="capture_upload"),

@@ -136,7 +136,7 @@ class BasemapImage(PortalBasemap):
         """
         from django.core.files.storage import default_storage
 
-        stem = generated_basemap_upload_path(self, "_cog")
+        stem = generated_basemap_upload_path(self, "cog")
 
         current = re.search(r"_run_(\d+)\.tif$", self.generated_file.name or "")
         run = int(current.group(1)) + 1 if current else 1

@@ -8,7 +8,13 @@ from django.urls import reverse
 
 from tethys_apps.models import TethysApp
 from tethys_basemaps.admin import BasemapCaptureAdmin, TethysAppBasemapsAdmin
-from tethys_basemaps.models import BasemapCapture, BasemapImage, PortalBasemapSource
+from tethys_basemaps.forms import BasemapImageSourceForm
+from tethys_basemaps.models import (
+    BasemapCapture,
+    BasemapImage,
+    BasemapImageSource,
+    PortalBasemapSource,
+)
 from tethys_compute.models import DaskJob, DaskScheduler
 
 
@@ -42,20 +48,27 @@ def test_admin_basemap_image_list(admin_client):
 def test_admin_basemap_image_add(admin_client):
     response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
     assert response.status_code == 200
-    assert response.context["image_overlay"] == {}
+    assert response.context["image_overlay"] == {
+        "sources": [],
+        "tile_url": None,
+        "bounds": None,
+    }
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
 @pytest.mark.django_db
 def test_admin_basemap_image_change_georeference(admin_client):
-    image = BasemapImage.objects.create(
-        name="Test Image", georeference_bounds=[0, 0, 1, 1]
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource.objects.create(
+        basemap=image, georeference_bounds=[0, 0, 1, 1]
     )
     response = admin_client.get(
         f"/admin/tethys_basemaps/basemapimage/{image.id}/change/"
     )
     assert response.status_code == 200
-    assert response.context["image_overlay"] == {"bounds": [0, 0, 1, 1], "epsg": 3857}
+    assert response.context["image_overlay"]["sources"] == [
+        {"id": source.pk, "bounds": [0, 0, 1, 1], "epsg": 3857, "image_url": None}
+    ]
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
@@ -68,21 +81,26 @@ def test_admin_basemap_image_change_generated_bounds(admin_client):
         f"/admin/tethys_basemaps/basemapimage/{image.id}/change/"
     )
     assert response.status_code == 200
-    assert response.context["image_overlay"] == {"bounds": [0, 0, 1, 1], "epsg": 3857}
+    assert response.context["image_overlay"] == {
+        "sources": [],
+        "tile_url": None,
+        "bounds": [0, 0, 1, 1],
+    }
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
 @pytest.mark.django_db
 def test_admin_basemap_image_change_browser_image(admin_client):
-    image = BasemapImage.objects.create(
-        name="Test Image", source_file="basemaps/images/original/test/test.png"
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource.objects.create(
+        basemap=image, source_file="basemaps/images/original/test/test.png"
     )
     response = admin_client.get(
         f"/admin/tethys_basemaps/basemapimage/{image.id}/change/"
     )
     assert response.status_code == 200
-    assert response.context["image_overlay"]["image_url"] == reverse(
-        "basemaps:original_image", args=[image.id]
+    assert response.context["image_overlay"]["sources"][0]["image_url"] == reverse(
+        "basemaps:original_image_source", args=[source.id]
     )
 
 
@@ -90,15 +108,18 @@ def test_admin_basemap_image_change_browser_image(admin_client):
 @pytest.mark.django_db
 def test_admin_basemap_image_change_geotiff_ready(admin_client):
     image = BasemapImage.objects.create(
-        name="Test Image",
-        source_file="basemaps/images/original/test/test.tif",
-        status=BasemapImage.StatusChoices.READY,
+        name="Test Image", status=BasemapImage.StatusChoices.READY
+    )
+    BasemapImageSource.objects.create(
+        basemap=image, source_file="basemaps/images/original/test/test.tif"
     )
     response = admin_client.get(
         f"/admin/tethys_basemaps/basemapimage/{image.id}/change/"
     )
     assert response.status_code == 200
-    assert response.context["image_overlay"]["tile_url"].endswith("/{z}/{x}/{y}")
+    overlay = response.context["image_overlay"]
+    assert overlay["tile_url"].endswith("/{z}/{x}/{y}")
+    assert overlay["sources"][0]["image_url"] is None
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
@@ -129,6 +150,9 @@ def test_admin_basemap_image_save_change_while_processing(admin_client):
     image = BasemapImage.objects.create(
         name="Test Image", status=BasemapImage.StatusChoices.PROCESSING
     )
+    source = BasemapImageSource.objects.create(
+        basemap=image, source_file="basemaps/images/original/test/test.png"
+    )
     with mock.patch.object(BasemapImage, "start_generation"):
         response = admin_client.post(
             f"/admin/tethys_basemaps/basemapimage/{image.id}/change/",
@@ -136,7 +160,13 @@ def test_admin_basemap_image_save_change_while_processing(admin_client):
                 "name": "Test Image",
                 "attribution": "",
                 "dask_scheduler": "",
-                "georeference": "",
+                "sources-TOTAL_FORMS": "1",
+                "sources-INITIAL_FORMS": "1",
+                "sources-MIN_NUM_FORMS": "1",
+                "sources-MAX_NUM_FORMS": "1000",
+                "sources-0-id": str(source.pk),
+                "sources-0-order": "0",
+                "sources-0-georeference": "",
             },
         )
     assert response.status_code == 302
@@ -153,16 +183,31 @@ def test_admin_basemap_image_upload_starts_generation(admin_client, settings, tm
     def start_generation(image, user, dask_scheduler=None):
         image.status = BasemapImage.StatusChoices.PROCESSING
 
-    with mock.patch.object(
-        BasemapImage, "start_generation", autospec=True, side_effect=start_generation
-    ) as mock_start:
+    with (
+        mock.patch.object(
+            BasemapImage,
+            "start_generation",
+            autospec=True,
+            side_effect=start_generation,
+        ) as mock_start,
+        mock.patch.object(
+            BasemapImageSourceForm,
+            "clean_source_file",
+            lambda form: form.cleaned_data["source_file"],
+        ),
+    ):
         response = admin_client.post(
             "/admin/tethys_basemaps/basemapimage/add/",
             {
                 "name": "Test Image",
-                "source_file": SimpleUploadedFile("test.png", b"image bytes"),
                 "dask_scheduler": "",
-                "georeference": "",
+                "sources-TOTAL_FORMS": "1",
+                "sources-INITIAL_FORMS": "0",
+                "sources-MIN_NUM_FORMS": "1",
+                "sources-MAX_NUM_FORMS": "1000",
+                "sources-0-source_file": SimpleUploadedFile("test.png", b"image bytes"),
+                "sources-0-order": "0",
+                "sources-0-georeference": "",
             },
             follow=True,
         )
@@ -175,16 +220,28 @@ def test_admin_basemap_image_upload_starts_generation(admin_client, settings, tm
 @pytest.mark.django_db
 def test_admin_basemap_image_upload_generation_error(admin_client, settings, tmp_path):
     settings.MEDIA_ROOT = str(tmp_path)
-    with mock.patch.object(
-        BasemapImage, "start_generation", side_effect=Exception("Test error")
+    with (
+        mock.patch.object(
+            BasemapImage, "start_generation", side_effect=Exception("Test error")
+        ),
+        mock.patch.object(
+            BasemapImageSourceForm,
+            "clean_source_file",
+            lambda form: form.cleaned_data["source_file"],
+        ),
     ):
         response = admin_client.post(
             "/admin/tethys_basemaps/basemapimage/add/",
             {
                 "name": "Test Image",
-                "source_file": SimpleUploadedFile("test.png", b"image bytes"),
                 "dask_scheduler": "",
-                "georeference": "",
+                "sources-TOTAL_FORMS": "1",
+                "sources-INITIAL_FORMS": "0",
+                "sources-MIN_NUM_FORMS": "1",
+                "sources-MAX_NUM_FORMS": "1000",
+                "sources-0-source_file": SimpleUploadedFile("test.png", b"image bytes"),
+                "sources-0-order": "0",
+                "sources-0-georeference": "",
             },
             follow=True,
         )

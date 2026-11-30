@@ -8,7 +8,12 @@ from rasterio.enums import ColorInterp
 
 from tethys_basemaps import views
 from tethys_basemaps.capture_sources import BrowserOnlySource
-from tethys_basemaps.models import BasemapCapture, BasemapImage, PortalBasemap
+from tethys_basemaps.models import (
+    BasemapCapture,
+    BasemapImage,
+    BasemapImageSource,
+    PortalBasemap,
+)
 from tethys_compute.models import DaskScheduler
 from tethys_services.models import SecureMapService
 
@@ -180,31 +185,31 @@ def test_image_tile_outside_image(mock_images, mock_get_tile_source):
     assert response.status_code == 204
 
 
-@mock.patch("tethys_basemaps.views.BasemapImage.objects")
-def test_original_image_not_found(mock_images):
-    mock_images.get.side_effect = BasemapImage.DoesNotExist
+@mock.patch("tethys_basemaps.views.BasemapImageSource.objects")
+def test_original_image_source_not_found(mock_images):
+    mock_images.get.side_effect = BasemapImageSource.DoesNotExist
 
-    response = views.original_image(mock.MagicMock(), 1)
+    response = views.original_image_source(mock.MagicMock(), 1)
 
     assert response.status_code == 404
 
 
-@mock.patch("tethys_basemaps.views.BasemapImage.objects")
+@mock.patch("tethys_basemaps.views.BasemapImageSource.objects")
 def test_original_image_no_source_file(mock_images):
     mock_images.get.return_value.source_file = None
 
-    response = views.original_image(mock.MagicMock(), 1)
+    response = views.original_image_source(mock.MagicMock(), 1)
 
     assert response.status_code == 404
 
 
-@mock.patch("tethys_basemaps.views.BasemapImage.objects")
-def test_original_image(mock_images):
+@mock.patch("tethys_basemaps.views.BasemapImageSource.objects")
+def test_original_image_source(mock_images):
     mock_image = mock_images.get.return_value
     mock_image.source_file.name = "basemaps/images/original/test/test.png"
     mock_image.source_file.open.return_value = io.BytesIO(b"image bytes")
 
-    response = views.original_image(mock.MagicMock(), 1)
+    response = views.original_image_source(mock.MagicMock(), 1)
 
     assert response.status_code == 200
     assert response["Content-Type"] == "image/png"

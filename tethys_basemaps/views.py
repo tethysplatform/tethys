@@ -178,10 +178,10 @@ def image_tile(request, image_id, z, x, y):
 
 
 @login_required
-def original_image(request, image_id, source_id):
+def original_image_source(request, source_id):
     """One of an image's original uploaded files, for the georeference map's preview."""
     try:
-        source = BasemapImageSource.objects.get(pk=source_id, basemap_id=image_id)
+        source = BasemapImageSource.objects.get(pk=source_id)
     except BasemapImageSource.DoesNotExist:
         return HttpResponse("Image not found.", status=404)
     if not source.source_file:

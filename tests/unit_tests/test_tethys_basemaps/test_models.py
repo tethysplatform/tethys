@@ -7,6 +7,7 @@ from tethys_basemaps import models
 from tethys_basemaps.models import (
     BasemapCapture,
     BasemapImage,
+    BasemapImageSource,
     PortalBasemap,
     PortalBasemapSource,
     _delete_basemap_files,
@@ -18,8 +19,9 @@ PNG = b"\x89PNG\r\n\x1a\ntest png"
 
 def test_original_basemap_upload_path():
     image = BasemapImage(name="Test Image")
+    source = BasemapImageSource(basemap=image)
 
-    result = models.original_basemap_upload_path(image, "test.png")
+    result = models.original_basemap_upload_path(source, "test.png")
 
     assert result == "basemaps/images/original/Test Image/test.png"
 
@@ -71,22 +73,34 @@ def test_portal_basemap_source_as_basemap():
 
 @mock.patch("django.core.files.storage.default_storage")
 def test_basemap_image_unique_output_name(mock_storage):
-    image = BasemapImage(name="Test Image", source_file="original/test.png")
+    image = BasemapImage(name="Test Image")
     mock_storage.exists.return_value = False
 
     result = image.unique_output_name()
 
-    assert result == "basemaps/images/generated/Test Image/test_cog_run_1.tif"
+    assert result == "basemaps/images/generated/Test Image/cog_run_1.tif"
 
 
 @mock.patch("django.core.files.storage.default_storage")
 def test_basemap_image_unique_output_name_skips_used_run(mock_storage):
-    image = BasemapImage(name="Test Image", source_file="original/test.png")
+    image = BasemapImage(name="Test Image")
     mock_storage.exists.side_effect = lambda name: name.endswith("_run_1.tif.cancel")
+    result = image.unique_output_name()
+
+    assert result == "basemaps/images/generated/Test Image/cog_run_2.tif"
+
+
+@mock.patch("django.core.files.storage.default_storage")
+def test_basemap_image_unique_output_name_from_last_run(mock_storage):
+    image = BasemapImage(
+        name="Test Image",
+        generated_file="basemaps/images/generated/Test Image/cog_run_3.tif",
+    )
+    mock_storage.exists.return_value = False
 
     result = image.unique_output_name()
 
-    assert result == "basemaps/images/generated/Test Image/test_cog_run_2.tif"
+    assert result == "basemaps/images/generated/Test Image/cog_run_4.tif"
 
 
 def test_basemap_image_as_basemap_not_ready():
@@ -173,19 +187,21 @@ def test_basemap_image_paths(settings, tmp_path):
 
 @mock.patch("tethys_basemaps.jobs.run_basemap_task", return_value=None)
 @mock.patch.object(
-    BasemapImage, "unique_output_name", return_value="generated/test_cog_run_1.tif"
+    BasemapImage, "unique_output_name", return_value="generated/cog_run_1.tif"
 )
 def test_basemap_image_start_generation(
     mock_unique_output_name, mock_run, db, settings, tmp_path
 ):
     settings.MEDIA_ROOT = str(tmp_path)
-    image = BasemapImage.objects.create(
-        name="Test Image",
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource.objects.create(
+        basemap=image,
         source_file="original/test.png",
         georeference_bounds=[0, 0, 1, 1],
         georeference_epsg=4326,
     )
     mock_user = mock.MagicMock()
+    cog = str(tmp_path / "generated/cog_run_1.tif")
 
     image.start_generation(mock_user)
 
@@ -193,18 +209,22 @@ def test_basemap_image_start_generation(
     args, kwargs = mock_run.call_args
     assert args[1:] == (
         image.pk,
-        str(tmp_path / "original/test.png"),
-        str(tmp_path / "generated/test_cog_run_1.tif"),
+        [
+            {
+                "id": source.pk,
+                "path": str(tmp_path / "original/test.png"),
+                "bounds": [0, 0, 1, 1],
+                "epsg": 4326,
+            }
+        ],
+        cog,
     )
-    assert kwargs["georeference_bounds"] == [0, 0, 1, 1]
-    assert kwargs["georeference_epsg"] == 4326
     assert kwargs["user"] == mock_user
     assert kwargs["dask_scheduler"] is None
-    assert kwargs["cancel_path"] == str(
-        tmp_path / "generated/test_cog_run_1.tif.cancel"
-    )
+    assert kwargs["result_path"] == cog + ".result.json"
+    assert kwargs["cancel_path"] == cog + ".cancel"
     assert image.status == BasemapImage.StatusChoices.PROCESSING
-    assert image.generated_file.name == "generated/test_cog_run_1.tif"
+    assert image.generated_file.name == "generated/cog_run_1.tif"
 
 
 def test_basemap_image_start_generation_already_processing(db):
@@ -226,9 +246,8 @@ def test_basemap_image_start_generation_error(
     mock_unique_output_name, mock_run, db, settings, tmp_path
 ):
     settings.MEDIA_ROOT = str(tmp_path)
-    image = BasemapImage.objects.create(
-        name="Test Image", source_file="original/test.png"
-    )
+    image = BasemapImage.objects.create(name="Test Image")
+    BasemapImageSource.objects.create(basemap=image, source_file="original/test.png")
 
     with pytest.raises(Exception, match="Test error"):
         image.start_generation(mock.MagicMock())
@@ -248,8 +267,9 @@ def test_basemap_image_start_generation_saves_job(
 ):
     settings.MEDIA_ROOT = str(tmp_path)
     image = BasemapImage.objects.create(
-        name="Test Image", source_file="original/test.png"
+        name="Test Image",
     )
+    BasemapImageSource.objects.create(basemap=image, source_file="original/test.png")
     mock_job = mock.MagicMock()
     mock_run.return_value = mock_job
 
@@ -270,7 +290,6 @@ def test_basemap_image_apply_generation_result(db, settings, tmp_path):
         "bounds": [0, 0, 1, 1],
         "srs": "3857",
         "wkt": "TEST WKT",
-        "source_epsg": 4326,
     }
 
     image.apply_generation_result(result)
@@ -280,7 +299,6 @@ def test_basemap_image_apply_generation_result(db, settings, tmp_path):
     assert [image.min_x, image.min_y, image.max_x, image.max_y] == [0, 0, 1, 1]
     assert image.srs == "3857"
     assert image.wkt == "TEST WKT"
-    assert image.georeference_epsg == 4326
     assert image.error_message == ""
 
 
@@ -291,7 +309,9 @@ def test_basemap_image_apply_generation_result_keeps_georeference_epsg(
     image = BasemapImage.objects.create(
         name="Test Image",
         status=BasemapImage.StatusChoices.PROCESSING,
-        georeference_epsg=26912,
+    )
+    source = BasemapImageSource.objects.create(
+        basemap=image, source_file="original/test.png", georeference_epsg=26912
     )
     result = {
         "ok": True,
@@ -299,12 +319,13 @@ def test_basemap_image_apply_generation_result_keeps_georeference_epsg(
         "bounds": [0, 0, 1, 1],
         "srs": "3857",
         "wkt": "TEST WKT",
-        "source_epsg": 4326,
+        "source_epsgs": {str(source.pk): 4326},
     }
 
     image.apply_generation_result(result)
 
-    assert image.georeference_epsg == 26912
+    source.refresh_from_db()
+    assert source.georeference_epsg == 26912
 
 
 def test_basemap_image_apply_generation_result_failed(db):
@@ -419,7 +440,6 @@ def test_basemap_image_delete_files(
     settings.MEDIA_ROOT = str(tmp_path)
     image = BasemapImage(
         status=BasemapImage.StatusChoices.READY,
-        source_file="original/test.png",
         generated_file="generated/test.tif",
     )
     cog = str(tmp_path / "generated/test.tif")
@@ -428,16 +448,12 @@ def test_basemap_image_delete_files(
 
     mock_stop_run.assert_not_called()
     mock_remove_files.assert_called_once_with(
-        str(tmp_path / "original/test.png"),
         cog,
         cog + ".partial",
         cog + ".result.json",
         cog + ".cancel",
     )
-    mock_rmdir.assert_has_calls(
-        [mock.call(str(tmp_path / "original")), mock.call(str(tmp_path / "generated"))],
-        any_order=True,
-    )
+    mock_rmdir.assert_called_once_with(str(tmp_path / "generated"))
 
 
 @mock.patch("tethys_basemaps.models.os.rmdir")

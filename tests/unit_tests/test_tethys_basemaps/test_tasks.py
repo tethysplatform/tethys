@@ -631,7 +631,6 @@ def test_build_cog_no_georeference(tmp_path):
     ) as dst:
         dst.write(numpy.full((1, 4, 4), 100, dtype="uint8"))
     output_path = tmp_path / "test.tif"
-
     result = tasks.build_cog(1, str(source_path), str(output_path))
 
     assert result["ok"] is False
