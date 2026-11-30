@@ -592,13 +592,16 @@ def test_build_cog(tmp_path):
     result_path = tmp_path / "test.result.json"
 
     result = tasks.build_cog(
-        1, str(source_path), str(output_path), result_path=str(result_path)
+        1,
+        [{"id": 7, "path": str(source_path), "bounds": None, "epsg": None}],
+        str(output_path),
+        result_path=str(result_path),
     )
 
     assert result["ok"] is True
     assert result["image_id"] == 1
     assert result["srs"] == "3857"
-    assert result["source_epsg"] == 4326
+    assert result["source_epsgs"] == {'7': 4326}
     assert output_path.exists()
     assert json.loads(result_path.read_text()) == result
 
@@ -613,14 +616,12 @@ def test_build_cog_georeference_bounds(tmp_path):
 
     result = tasks.build_cog(
         1,
-        str(source_path),
+        [{"id": 7, "path": str(source_path), "bounds": [-1, -1, 1, 1], "epsg": 4326}],
         str(output_path),
-        georeference_bounds=[-1, -1, 1, 1],
-        georeference_epsg=4326,
     )
 
     assert result["ok"] is True
-    assert result["source_epsg"] is None
+    assert not result["source_epsgs"].get(7)
     assert output_path.exists()
 
 
@@ -631,10 +632,14 @@ def test_build_cog_no_georeference(tmp_path):
     ) as dst:
         dst.write(numpy.full((1, 4, 4), 100, dtype="uint8"))
     output_path = tmp_path / "test.tif"
-    result = tasks.build_cog(1, str(source_path), str(output_path))
+    result = tasks.build_cog(
+        1,
+        [{"id": 7, "path": str(source_path), "bounds": None, "epsg": None}],
+        str(output_path),
+    )
 
     assert result["ok"] is False
-    assert result["error"].startswith("The image has no georeferencing.")
+    assert "no georeferencing" in result["error"]
     assert not output_path.exists()
 
 

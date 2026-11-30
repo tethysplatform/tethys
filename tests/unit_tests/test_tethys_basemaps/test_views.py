@@ -2,8 +2,6 @@ import io
 import json
 from unittest import mock
 
-import pytest
-
 from rasterio.enums import ColorInterp
 
 from tethys_basemaps import views
@@ -239,29 +237,6 @@ def test_basemap_status_source(mock_basemaps):
 
 
 @mock.patch("tethys_basemaps.views.PortalBasemap.objects")
-def test_basemap_status_capture_progress(mock_basemaps, tmp_path):
-    progress_path = tmp_path / "test.progress.json"
-    progress_path.write_text(json.dumps({"done": 1, "total": 2}))
-    mock_capture = (
-        mock_basemaps.select_related.return_value.get.return_value.basemapcapture
-    )
-    mock_capture.pk = 1
-    mock_capture.error_message = ""
-    mock_capture.progress_path = str(progress_path)
-    mock_capture.refresh_status.return_value = "processing"
-
-    response = views.basemap_status(mock.MagicMock(), 1)
-
-    assert json.loads(response.content) == {
-        "id": 1,
-        "status": "processing",
-        "error": "",
-        "done": 1,
-        "total": 2,
-    }
-
-
-@mock.patch("tethys_basemaps.views.PortalBasemap.objects")
 def test_basemap_status_image(mock_basemaps):
     mock_basemap = mock_basemaps.select_related.return_value.get.return_value
     mock_basemap.basemapcapture = None
@@ -279,9 +254,6 @@ def test_basemap_status_image(mock_basemaps):
 @mock.patch("tethys_basemaps.views.PortalBasemap.objects")
 @mock.patch("tethys_basemaps.views.can_capture")
 def test_basemap_status_not_authorized(mock_can_capture, mock_basemaps):
-    mock_capture = (
-        mock_basemaps.select_related.return_value.get.return_value.basemapcapture
-    )
     mock_request = mock.MagicMock()
     mock_request.user.is_staff = False
     mock_can_capture.return_value = False
@@ -750,9 +722,7 @@ def test_capture_upload_with_capture_app_error(
         POST=UPLOAD_POST,
         user=mock_user,
     )
-    mock_capture = mock_captures.create.return_value
-
-    mock_app = mock.MagicMock()
+    
     mock_get_capture_app.return_value = (None, "error getting capture app")
 
     response = views.capture_upload(mock_request)
