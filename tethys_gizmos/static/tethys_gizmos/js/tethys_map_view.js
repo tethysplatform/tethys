@@ -1543,11 +1543,13 @@ add_drag_box_interaction = function() {
     // Call draw end callback
     draw_end_callback(feature);
 
-    m_select_interaction.getFeatures().push(feature);
-    m_select_interaction.dispatchEvent({
-      type: 'select',
-      selected: [feature]
-    });
+    if (m_select_interaction) {
+      m_select_interaction.getFeatures().push(feature);
+      m_select_interaction.dispatchEvent({
+        type: 'select',
+        selected: [feature]
+      });
+    }
   });
 
   m_map.addInteraction(m_drag_box_interaction);
