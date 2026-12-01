@@ -3,6 +3,9 @@ import json
 import pytest
 from django import forms
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile, TemporaryUploadedFile
+import io
+from PIL import Image
 
 from tethys_apps.models import TethysApp
 from tethys_basemaps.forms import (
@@ -259,3 +262,67 @@ def test_basemap_capture_form_rate_too_low(db):
 
     assert not form.is_valid()
     assert "max_requests_per_second" in form.errors
+
+
+def test_clean_source_file_in_memory_upload(db):
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(buffer, "PNG")
+    upload = SimpleUploadedFile("test.png", buffer.getvalue())
+    form = BasemapImageSourceForm(
+        data={"order": "0", "georeference": ""},
+        files={"source_file": upload},
+        instance=BasemapImageSource(),
+    )
+
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["source_file"] is upload
+    assert upload.tell() == 0
+
+
+def test_clean_source_file_temporary_upload(db):
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(buffer, "PNG")
+    content = buffer.getvalue()
+    upload = TemporaryUploadedFile("test.png", "image/png", len(content), None)
+    upload.write(content)
+    upload.flush()
+    form = BasemapImageSourceForm(
+        data={"order": "0", "georeference": ""},
+        files={"source_file": upload},
+        instance=BasemapImageSource(),
+    )
+
+    try:
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["source_file"] is upload
+        assert upload.tell() == 0
+    finally:
+        upload.close()
+
+
+def test_clean_source_file_not_an_image(db):
+    upload = SimpleUploadedFile("notes.txt", b"not an image")
+    form = BasemapImageSourceForm(
+        data={"order": "0", "georeference": ""},
+        files={"source_file": upload},
+        instance=BasemapImageSource(),
+    )
+
+    assert not form.is_valid()
+    assert form.errors["source_file"] == [
+        '"notes.txt" isn\'t an image format that can be used. '
+        "Use a PNG, JPEG, WebP or GeoTIFF."
+    ]
+    assert upload.tell() == 0
+
+
+def test_needs_regeneration_empty_extra_row():
+    form = BasemapImageSourceForm(
+        data={"order": "0", "georeference": ""},
+        instance=BasemapImageSource(),
+        empty_permitted=True,
+        use_required_attribute=False,
+    )
+    assert form.is_valid(), form.errors
+
+    assert form.needs_regeneration is False

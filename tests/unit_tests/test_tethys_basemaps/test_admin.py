@@ -7,7 +7,11 @@ from django.test import override_settings
 from django.urls import reverse
 
 from tethys_apps.models import TethysApp
-from tethys_basemaps.admin import BasemapCaptureAdmin, TethysAppBasemapsAdmin
+from tethys_basemaps.admin import (
+    BasemapCaptureAdmin,
+    BasemapImageAdmin,
+    TethysAppBasemapsAdmin,
+)
 from tethys_basemaps.forms import BasemapImageSourceForm
 from tethys_basemaps.models import (
     BasemapCapture,
@@ -506,3 +510,54 @@ def test_admin_basemap_capture_edit_restart(
     assert urls["status"] is None
     assert urls["cancel"] is None
     assert urls["restart"] == reverse("basemaps:capture_restart", args=[capture.id])
+
+
+def test_images_changes_ignores_other_formsets():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    other = mock.Mock(
+        model=BasemapCapture, deleted_objects=[mock.Mock()], forms=[], deleted_forms=[]
+    )
+
+    assert image_admin._images_changes([other]) is False
+
+
+def test_images_changes_deleted_image():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    formset = mock.Mock(
+        model=BasemapImageSource,
+        deleted_objects=[mock.Mock()],
+        forms=[],
+        deleted_forms=[],
+    )
+
+    assert image_admin._images_changes([formset]) is True
+
+
+def test_images_changes_changed_image():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    row = mock.Mock(needs_regeneration=True)
+    formset = mock.Mock(
+        model=BasemapImageSource, deleted_objects=[], forms=[row], deleted_forms=[]
+    )
+
+    assert image_admin._images_changes([formset]) is True
+
+
+def test_images_changes_skips_deleted_rows():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    row = mock.Mock(needs_regeneration=True)
+    formset = mock.Mock(
+        model=BasemapImageSource, deleted_objects=[], forms=[row], deleted_forms=[row]
+    )
+
+    assert image_admin._images_changes([formset]) is False
+
+
+def test_images_changes_no_changes():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    row = mock.Mock(needs_regeneration=False)
+    formset = mock.Mock(
+        model=BasemapImageSource, deleted_objects=[], forms=[row], deleted_forms=[]
+    )
+
+    assert image_admin._images_changes([formset]) is False

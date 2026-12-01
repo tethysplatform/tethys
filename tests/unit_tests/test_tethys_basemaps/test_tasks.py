@@ -601,9 +601,19 @@ def test_build_cog(tmp_path):
     assert result["ok"] is True
     assert result["image_id"] == 1
     assert result["srs"] == "3857"
-    assert result["source_epsgs"] == {'7': 4326}
+    assert result["source_epsgs"] == {"7": 4326}
     assert output_path.exists()
     assert json.loads(result_path.read_text()) == result
+
+
+def test_build_cog_no_sources(tmp_path):
+    output_path = tmp_path / "output.tif"
+
+    result = tasks.build_cog(1, [], str(output_path))
+
+    assert result["ok"] is False
+    assert result["error"].startswith("The basemap has no images to build from.")
+    assert not output_path.exists()
 
 
 def test_build_cog_georeference_bounds(tmp_path):
