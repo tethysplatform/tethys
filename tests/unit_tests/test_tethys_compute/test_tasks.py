@@ -1,13 +1,6 @@
 import unittest
 from unittest import mock
 
-import numpy
-import pytest
-import rasterio
-from rasterio.enums import ColorInterp
-from rasterio.transform import from_bounds
-
-import tethys_basemaps.tasks as tethys_basemaps_tasks
 import tethys_compute.tasks as tethys_compute_tasks
 
 
