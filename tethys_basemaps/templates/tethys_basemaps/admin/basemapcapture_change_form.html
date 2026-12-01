@@ -4,7 +4,6 @@
 {% block extrastyle %}
   {{ block.super }}
   {% gizmo_dependencies global_css %}
-  {% gizmo_dependencies css %}
 {% endblock %}
 
 {% block extrahead %}
@@ -18,6 +17,7 @@
   <p id="capture-message" class="help" style="font-weight: bold;" hidden></p>
   {{ block.super }}
   {% gizmo capture_map %}
+  {% gizmo_dependencies css %}
   {% gizmo_dependencies js %}
   {{ capture_urls|json_script:"capture-urls" }}
   <script src="{% static 'tethys_basemaps/js/basemap_capture_admin.js' %}"></script>
