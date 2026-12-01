@@ -722,7 +722,7 @@ def test_capture_upload_with_capture_app_error(
         POST=UPLOAD_POST,
         user=mock_user,
     )
-    
+
     mock_get_capture_app.return_value = (None, "error getting capture app")
 
     response = views.capture_upload(mock_request)
@@ -991,6 +991,62 @@ def test_capture_server(
     )
     mock_capture_response.assert_called_once_with(mock_capture, 2)
     assert response == mock_capture_response.return_value
+
+
+@mock.patch("tethys_basemaps.views._get_capture_app")
+@mock.patch("tethys_basemaps.views._capture_response")
+@mock.patch("tethys_basemaps.views._submit_server_download")
+@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
+@mock.patch(
+    "tethys_basemaps.views.BasemapCapture.unique_output_name",
+    return_value="basemaps/captures/test-capture.mbtiles",
+)
+@mock.patch("tethys_basemaps.views.PortalBasemap.objects")
+@mock.patch("tethys_basemaps.views.count_tiles", return_value=2)
+@mock.patch("tethys_basemaps.views.source_tile_templates")
+@mock.patch("tethys_basemaps.views.PortalBasemapSource.objects")
+@mock.patch("tethys_basemaps.views.DaskScheduler.objects")
+def test_capture_server_with_capture_app(
+    mock_schedulers,
+    mock_sources,
+    mock_templates,
+    mock_count_tiles,
+    mock_basemaps,
+    mock_unique_output_name,
+    mock_captures,
+    mock_submit,
+    mock_capture_response,
+    mock_get_capture_app,
+):
+    mock_app = mock.MagicMock()
+    mock_get_capture_app.return_value = (mock_app, None)
+    mock_templates.return_value = (["https://test/{z}/{x}/{y}"], {})
+    mock_basemaps.filter.return_value.exists.return_value = False
+    mock_request = mock.MagicMock(
+        method="POST", body=json.dumps({**SERVER_PLAN, "app": "test_app"})
+    )
+    mock_capture = mock_captures.create.return_value
+
+    response = views.capture_server(mock_request)
+
+    mock_get_capture_app.assert_called_once_with(mock_request, "test_app")
+    mock_capture.apps.add.assert_called_once_with(mock_app)
+    mock_submit.assert_called_once()
+    assert response == mock_capture_response.return_value
+
+
+@mock.patch("tethys_basemaps.views._get_capture_app")
+def test_capture_server_capture_app_error(mock_get_capture_app):
+    error = views.JsonResponse({"error": "Package is required for capture"}, status=400)
+    mock_get_capture_app.return_value = (None, error)
+    mock_request = mock.MagicMock(
+        method="POST", body=json.dumps({**SERVER_PLAN, "app": "test_app"})
+    )
+
+    response = views.capture_server(mock_request)
+
+    mock_get_capture_app.assert_called_once_with(mock_request, "test_app")
+    assert response is error
 
 
 @mock.patch("tethys_basemaps.views._capture_response")

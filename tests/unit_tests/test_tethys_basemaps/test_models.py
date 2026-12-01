@@ -257,6 +257,14 @@ def test_basemap_image_start_generation_error(
     assert image.error_message == "Test error"
 
 
+def test_basemap_image_start_generation_no_sources(db, settings, tmp_path):
+    settings.MEDIA_ROOT = str(tmp_path)
+    image = BasemapImage.objects.create(name="Test Image")
+
+    with pytest.raises(ValueError, match='Add at least one image to "Test Image".'):
+        image.start_generation(mock.MagicMock())
+
+
 @mock.patch("tethys_basemaps.jobs.run_basemap_task")
 @mock.patch.object(
     BasemapImage, "unique_output_name", return_value="generated/test_cog_run_1.tif"
@@ -870,3 +878,43 @@ def test_delete_basemap_files(mock_on_commit):
     _delete_basemap_files(BasemapImage, instance)
 
     mock_on_commit.assert_called_once_with(instance.delete_files)
+
+
+@mock.patch("tethys_basemaps.models.os.rmdir")
+@mock.patch("tethys_basemaps.models.remove_files")
+def test_basemap_image_source_delete_files(
+    mock_remove_files, mock_rmdir, settings, tmp_path
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+    source = BasemapImageSource(source_file="original/test.png")
+
+    source.delete_files()
+
+    mock_remove_files.assert_called_once_with(str(tmp_path / "original/test.png"))
+    mock_rmdir.assert_called_once_with(str(tmp_path / "original"))
+
+
+@mock.patch("tethys_basemaps.models.os.rmdir", side_effect=OSError)
+@mock.patch("tethys_basemaps.models.remove_files")
+def test_basemap_image_source_delete_files_folder_not_empty(
+    mock_remove_files, mock_rmdir, settings, tmp_path
+):
+    # Other images in the mosaic are still in the folder
+    settings.MEDIA_ROOT = str(tmp_path)
+    source = BasemapImageSource(source_file="original/test.png")
+
+    source.delete_files()
+
+    mock_remove_files.assert_called_once_with(str(tmp_path / "original/test.png"))
+    mock_rmdir.assert_called_once_with(str(tmp_path / "original"))
+
+
+@mock.patch("tethys_basemaps.models.os.rmdir")
+@mock.patch("tethys_basemaps.models.remove_files")
+def test_basemap_image_source_delete_files_no_file(mock_remove_files, mock_rmdir):
+    source = BasemapImageSource()
+
+    source.delete_files()
+
+    mock_remove_files.assert_not_called()
+    mock_rmdir.assert_not_called()
