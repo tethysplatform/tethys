@@ -11,7 +11,6 @@ from rasterio.transform import from_bounds
 import requests
 from large_image.exceptions import TileSourceXYZRangeError
 from PIL import Image
-from rasterio.transform import from_bounds
 
 import tethys_basemaps.mbtiles_utilities as mbtiles
 import tethys_basemaps.tasks as tasks
@@ -1119,7 +1118,7 @@ def test_rgb_bands_palette():
     src = mock.Mock(count=1, colorinterp=[ColorInterp.palette])
     src.colormap.return_value = colormap
 
-    assert tethys_basemaps_tasks._rgb_bands(src) == ([1, 1, 1], colormap)
+    assert tasks._rgb_bands(src) == ([1, 1, 1], colormap)
     src.colormap.assert_called_once_with(1)
 
 
