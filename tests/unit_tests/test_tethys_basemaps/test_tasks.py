@@ -6,6 +6,8 @@ from unittest import mock
 import numpy
 import pytest
 import rasterio
+from rasterio.enums import ColorInterp
+from rasterio.transform import from_bounds
 import requests
 from large_image.exceptions import TileSourceXYZRangeError
 from PIL import Image
@@ -1111,6 +1113,7 @@ def test_dask_task_state_erred_no_text():
 
     assert tasks.dask_task_state(mock_scheduler, "test-key") == ("erred", None)
 
+
 def test_rgb_bands_palette():
     colormap = {0: (255, 0, 0, 255)}
     src = mock.Mock(count=1, colorinterp=[ColorInterp.palette])
@@ -1177,9 +1180,7 @@ def test_warp_source_georeferenced(tmp_path):
         dst.write(numpy.full((3, 4, 4), 100, dtype="uint8"))
     out_path = tmp_path / "warped.tif"
 
-    result = tasks._warp_source(
-        {"path": str(source_path)}, str(out_path), None
-    )
+    result = tasks._warp_source({"path": str(source_path)}, str(out_path), None)
 
     assert result["epsg"] == 4326
     assert result["res"][0] > 0 and result["res"][1] > 0
@@ -1237,9 +1238,7 @@ def test_warp_source_no_georeferencing(tmp_path):
         dst.write(numpy.zeros((1, 4, 4), dtype="uint8"))
 
     with pytest.raises(ValueError, match='"source.png" has no georeferencing.'):
-        tasks._warp_source(
-            {"path": str(source_path)}, str(tmp_path / "out.tif"), None
-        )
+        tasks._warp_source({"path": str(source_path)}, str(tmp_path / "out.tif"), None)
 
 
 def test_warp_source_transparent_pixels_are_white(tmp_path):
@@ -1342,8 +1341,6 @@ def test_warp_source_cancelled(tmp_path):
     out_path = tmp_path / "warped.tif"
 
     with pytest.raises(tasks.BasemapTaskCancelled):
-        tasks._warp_source(
-            {"path": str(source_path)}, str(out_path), str(cancel_path)
-        )
+        tasks._warp_source({"path": str(source_path)}, str(out_path), str(cancel_path))
 
     assert not out_path.exists()
