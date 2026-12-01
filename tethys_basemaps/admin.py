@@ -98,6 +98,9 @@ class BasemapImageAdmin(admin.ModelAdmin):
             ),
         )
 
+    def _check_for_imagery_packages(self):
+        return has_module("rasterio") and has_module("large_image_source_rasterio")
+
     def _images_changes(self, formsets):
         for formset in formsets:
             if formset.model is not BasemapImageSource:
@@ -164,7 +167,21 @@ class BasemapImageAdmin(admin.ModelAdmin):
             level = note[1]
         super().message_user(request, message, level, *args, **kwargs)
 
+    def changelist_view(self, request, extra_context=None):
+        if not self._check_for_imagery_packages():
+            messages.error(
+                request,
+                "Basemap image uploads require the optional 'rasterio' and "
+                "'large_image_source_rasterio' packages. Install them to upload images.",
+            )
+        return super().changelist_view(request, extra_context=extra_context)
+
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        if not self._check_for_imagery_packages():
+            return HttpResponseRedirect(
+                reverse("admin:tethys_basemaps_basemapimage_changelist")
+            )
+
         overlay = {"sources": [], "tile_url": None, "bounds": None}
         image_urls = {"status": None, "cancel": None}
         # Check if this is an existing image object being edited

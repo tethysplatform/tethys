@@ -2,6 +2,7 @@ from unittest import mock
 
 import pytest
 from django.contrib import admin
+from django.contrib import messages as django_messages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
@@ -20,6 +21,14 @@ from tethys_basemaps.models import (
     PortalBasemapSource,
 )
 from tethys_compute.models import DaskJob, DaskScheduler
+
+
+@mock.patch("tethys_basemaps.admin.has_module", return_value=True)
+def test__check_for_imagery_packages_not_installed(mock_has_module):
+    mock_has_module.return_value = False
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    result = image_admin._check_for_imagery_packages()
+    assert result is False
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
@@ -49,7 +58,28 @@ def test_admin_basemap_image_list(admin_client):
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_add(admin_client):
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=False)
+def test_admin_basemap_image_list_missing_packages(mock_check, admin_client):
+    BasemapImage.objects.create(name="Test Image")
+    response = admin_client.get("/admin/tethys_basemaps/basemapimage/")
+
+    # The list still renders, with an error message on top
+    assert response.status_code == 200
+    assert b"Test Image" in response.content
+    errors = [
+        str(m)
+        for m in django_messages.get_messages(response.wsgi_request)
+        if m.level == django_messages.ERROR
+    ]
+    assert len(errors) == 1
+    assert "rasterio" in errors[0]
+    assert "large_image_source_rasterio" in errors[0]
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
+@pytest.mark.django_db
+def test_admin_basemap_image_add(mock_check, admin_client):
     response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
     assert response.status_code == 200
     assert response.context["image_overlay"] == {
@@ -61,7 +91,29 @@ def test_admin_basemap_image_add(admin_client):
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_change_georeference(admin_client):
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=False)
+@pytest.mark.parametrize("action", ["add", "change"])
+def test_admin_basemap_image_changeform_missing_packages(
+    mock_check, action, admin_client
+):
+    if action == "add":
+        url = "/admin/tethys_basemaps/basemapimage/add/"
+    else:
+        image = BasemapImage.objects.create(name="Test Image")
+        url = f"/admin/tethys_basemaps/basemapimage/{image.id}/change/"
+
+    response = admin_client.get(url)
+
+    assert response.status_code == 302
+    assert response["Location"] == reverse(
+        "admin:tethys_basemaps_basemapimage_changelist"
+    )
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
+@pytest.mark.django_db
+def test_admin_basemap_image_change_georeference(mock_check, admin_client):
     image = BasemapImage.objects.create(name="Test Image")
     source = BasemapImageSource.objects.create(
         basemap=image, georeference_bounds=[0, 0, 1, 1]
@@ -76,8 +128,9 @@ def test_admin_basemap_image_change_georeference(admin_client):
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_change_generated_bounds(admin_client):
+def test_admin_basemap_image_change_generated_bounds(mock_check, admin_client):
     image = BasemapImage.objects.create(
         name="Test Image", min_x=0, min_y=0, max_x=1, max_y=1
     )
@@ -93,8 +146,9 @@ def test_admin_basemap_image_change_generated_bounds(admin_client):
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_change_browser_image(admin_client):
+def test_admin_basemap_image_change_browser_image(mock_check, admin_client):
     image = BasemapImage.objects.create(name="Test Image")
     source = BasemapImageSource.objects.create(
         basemap=image, source_file="basemaps/images/original/test/test.png"
@@ -109,8 +163,9 @@ def test_admin_basemap_image_change_browser_image(admin_client):
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_change_geotiff_ready(admin_client):
+def test_admin_basemap_image_change_geotiff_ready(mock_check, admin_client):
     image = BasemapImage.objects.create(
         name="Test Image", status=BasemapImage.StatusChoices.READY
     )
@@ -127,8 +182,9 @@ def test_admin_basemap_image_change_geotiff_ready(admin_client):
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_change_processing(admin_client, admin_user):
+def test_admin_basemap_image_change_processing(mock_check, admin_client, admin_user):
     job = DaskJob.objects.create(name="image job", user=admin_user)
     image = BasemapImage.objects.create(
         name="Test Image", status=BasemapImage.StatusChoices.PROCESSING, job=job
@@ -149,8 +205,9 @@ def test_admin_basemap_image_change_processing(admin_client, admin_user):
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_save_change_while_processing(admin_client):
+def test_admin_basemap_image_save_change_while_processing(mock_check, admin_client):
     image = BasemapImage.objects.create(
         name="Test Image", status=BasemapImage.StatusChoices.PROCESSING
     )
@@ -180,8 +237,11 @@ def test_admin_basemap_image_save_change_while_processing(admin_client):
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_upload_starts_generation(admin_client, settings, tmp_path):
+def test_admin_basemap_image_upload_starts_generation(
+    mock_check, admin_client, settings, tmp_path
+):
     settings.MEDIA_ROOT = str(tmp_path)
 
     def start_generation(image, user, dask_scheduler=None):
@@ -221,8 +281,11 @@ def test_admin_basemap_image_upload_starts_generation(admin_client, settings, tm
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-def test_admin_basemap_image_upload_generation_error(admin_client, settings, tmp_path):
+def test_admin_basemap_image_upload_generation_error(
+    mock_check, admin_client, settings, tmp_path
+):
     settings.MEDIA_ROOT = str(tmp_path)
     with (
         mock.patch.object(
