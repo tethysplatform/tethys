@@ -50,6 +50,7 @@ class MapLayout(TethysLayout, MapLayoutMixin):
     Attributes:
         app (TethysApp): The class of the app contained in app.py.
         back_url (str): URL that will be added to the back button. No back button if not provided.
+        basemap_capture (bool): Allow users to create basemap captures with this map.
         basemaps (list or str): Name of a basemap or list of basemaps that will be available on the map. Same as the MapView gizmo basemap argument. Does not apply to the Cesium renderer.
         base_template (str): Template to use as base template. Recommend overriding this to be your app's base template. Defaults to "tethys_layouts/tethys_layout.html".
         cesium_ion_token (str): Cesium Ion API token. Required if map_type is "cesium_map_view". See: https://cesium.com/learn/cesiumjs-learn/cesiumjs-quickstart/
@@ -63,6 +64,7 @@ class MapLayout(TethysLayout, MapLayoutMixin):
         feature_selection_multiselect (bool): Set to True to enable multi-selection when feature selection is enabled. Defaults to False.
         feature_selection_sensitivity (int): Feature selection sensitivity/relative search radius. Defaults to 4.
         form_id (str): The id of a form on the page to which the hidden geometry text field will be linked.
+        include_portal_basemaps (bool): Include the portal basemaps that are enabled in app settings.
         layer_tab_name (str) Name of the "Layers" tab. Defaults to "Layers".
         map_subtitle (str): The subtitle to display on the MapLayout view.
         map_title (str): The title to display on the MapLayout view.
@@ -107,6 +109,7 @@ class MapLayout(TethysLayout, MapLayoutMixin):
     feature_selection_multiselect = False
     feature_selection_sensitivity = 4
     form_id = None
+    include_portal_basemaps = True
     layer_tab_name = "Layers"
     map_type = "tethys_map_view"
     max_zoom = 28
@@ -486,6 +489,7 @@ class MapLayout(TethysLayout, MapLayoutMixin):
             draw=self.draw,
             form_id=self.form_id,
             basemap_capture=self.basemap_capture,
+            include_portal_basemaps=self.include_portal_basemaps,
         )
 
         # Configure initial basemap visibility
