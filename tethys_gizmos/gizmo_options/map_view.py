@@ -54,7 +54,7 @@ class MapView(TethysGizmoOptions):
         show_clicks (bool): Show a point on the map where the user clicks if True. Defaults to False. Use the TETHYS_MAP_VIEW.mapClicked() JavaScript API endpoint to provide a callback that will be called each time the map is clicked on. Use the TETHYS_MAP_VIEW.clearClickedPoint() to remove the clicked point.
         form_id(str): The id of a form on the page to which the hidden geometry text field will be linked.
         basemap_capture(bool): Allow users to create basemap captures with this map.
-
+        include_portal_basemaps(bool): Include the portal basemaps that are enabled in app settings.
     **Options Dictionaries**
 
     Many of the options above will accept dictionaries with additional options. These dictionaries should be structured with a single key that is the name of the original option with a value of another dictionary containing the additional options. For example, to provide additional options for the 'ZoomToExtent' control, you would create a dictionary with key 'ZoomToExtent' and value of a dictionary with the additional options like this:
@@ -369,6 +369,7 @@ class MapView(TethysGizmoOptions):
         show_clicks=False,
         form_id=None,
         basemap_capture=False,
+        include_portal_basemaps=True,
     ):
         """
         Constructor
@@ -390,16 +391,20 @@ class MapView(TethysGizmoOptions):
                     f"{DOCS_BASE_URL}/tethys_sdk/gizmos/map_view.html",
                 )
 
-        for layer_group in basemap:
-            if isinstance(layer_group, str):
-                check_bing_map(layer_group)
-            elif isinstance(layer_group, list):
-                for layer in layer_group:
-                    for map_type, _ in layer.items():
+        if isinstance(basemap, str) or isinstance(basemap, dict):
+            basemap = [basemap]
+
+        if basemap is not None:
+            for layer_group in basemap:
+                if isinstance(layer_group, str):
+                    check_bing_map(layer_group)
+                elif isinstance(layer_group, list):
+                    for layer in layer_group:
+                        for map_type, _ in layer.items():
+                            check_bing_map(map_type)
+                else:  # dict
+                    for map_type, _ in layer_group.items():
                         check_bing_map(map_type)
-            else:  # dict
-                for map_type, _ in layer_group.items():
-                    check_bing_map(map_type)
 
         self.basemap = basemap
         self.view = view or {"center": [-100, 40], "zoom": 2}
@@ -411,6 +416,7 @@ class MapView(TethysGizmoOptions):
         self.feature_selection = feature_selection
         self.show_clicks = show_clicks
         self.form_id = form_id
+        self.include_portal_basemaps = include_portal_basemaps
         self.basemap_capture = basemap_capture
 
     def get_render_options(self, request):
@@ -436,7 +442,7 @@ class MapView(TethysGizmoOptions):
 
         options = copy(self)
         options.__dict__ = options
-        if app_basemaps:
+        if app_basemaps and self.include_portal_basemaps:
             options["basemap"] = list(self.basemap or []) + app_basemaps
         options.update(capture)
 
