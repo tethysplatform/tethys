@@ -39,10 +39,11 @@ def run_basemap_task(
 
     import cloudpickle
     from tethys_compute.models import DaskJob
-    from . import tasks
+    from . import mbtiles_utilities, tasks
 
     # Send task code to dask runner
     cloudpickle.register_pickle_by_value(tasks)
+    cloudpickle.register_pickle_by_value(mbtiles_utilities)
 
     job = DaskJob(
         name=name, user=user, label=JOB_LABEL, scheduler=dask_scheduler, forget=True
