@@ -17,6 +17,20 @@ log = logging.getLogger(f"tethys.{__name__}")
 JOB_LABEL = "tethys_basemaps"
 
 
+class CloudpickledTask:
+    def __init__(self, func):
+        self.func = func
+        self.__name__ = func.__name__  # Make sure the dask key remains readable
+
+    def __call__(self, *args, **kwargs):
+        return self.func(*args, **kwargs)
+
+    def __reduce__(self):
+        import cloudpickle
+
+        return cloudpickle.loads, (cloudpickle.dumps(self.func),)
+
+
 def run_basemap_task(
     func,
     *args,
@@ -51,7 +65,7 @@ def run_basemap_task(
     job.save()
 
     future = job.client.submit(
-        func, *args, result_path=result_path, pure=False, **kwargs
+        CloudpickledTask(func), *args, result_path=result_path, pure=False, **kwargs
     )
     job.execute(future)
     if job._status == "ERR":
