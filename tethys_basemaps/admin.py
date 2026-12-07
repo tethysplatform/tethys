@@ -15,10 +15,7 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.html import format_html
 
-from tethys_apps.admin import TethysAppAdmin
-from tethys_apps.models import TethysApp
 from tethys_basemaps.forms import (
-    TethysAppBasemapsForm,
     BasemapCaptureForm,
     BasemapImageForm,
     BasemapImageSourceForm,
@@ -336,17 +333,3 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             "gizmos_rendered": [],
         }
         return super().changeform_view(request, object_id, form_url, extra_context)
-
-
-# Add basemap picker to TethysApp settings
-admin.site.unregister(TethysApp)
-
-
-@admin.register(TethysApp)
-class TethysAppBasemapsAdmin(TethysAppAdmin):
-    form = TethysAppBasemapsForm
-    fields = TethysAppAdmin.fields + ("portal_basemaps",)
-
-    def save_related(self, request, form, formsets, change):
-        super().save_related(request, form, formsets, change)
-        form.instance.portal_basemaps.set(form.cleaned_data.get("portal_basemaps", []))
