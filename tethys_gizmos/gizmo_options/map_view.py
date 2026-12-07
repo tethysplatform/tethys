@@ -391,10 +391,12 @@ class MapView(TethysGizmoOptions):
                     f"{DOCS_BASE_URL}/tethys_sdk/gizmos/map_view.html",
                 )
 
-        if isinstance(basemap, str) or isinstance(basemap, dict):
+        if isinstance(basemap, (str, dict)):
             basemap = [basemap]
 
-        if basemap is not None:
+        if not basemap:
+            basemap = ["OpenStreetMap"]
+        else:
             for layer_group in basemap:
                 if isinstance(layer_group, str):
                     check_bing_map(layer_group)
