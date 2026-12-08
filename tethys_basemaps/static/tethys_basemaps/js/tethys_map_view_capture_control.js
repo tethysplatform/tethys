@@ -230,7 +230,7 @@ const BASEMAP_CAPTURE_CONTROL = (function () {
     if (!name) { showStatus("Enter a name for the capture.", true); return; }
 
     const urls = modalElement.dataset;
-    const common = { map, extent: captureExtent(), name, ...zooms(), csrfToken: get_csrf_token(), app: urls.app };
+    const common = { map, extent: captureExtent(), name, ...zooms(), csrfToken: get_csrf_token(), app: urls.app, areaDrawn: !!drawnExtent, };
 
     // Capture tiles in the browser
     const browserCapture = () => {

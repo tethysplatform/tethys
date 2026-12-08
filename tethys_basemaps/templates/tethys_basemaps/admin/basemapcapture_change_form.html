@@ -16,9 +16,15 @@
 {% block field_sets %}
   <p id="capture-message" class="help" style="font-weight: bold;" hidden></p>
   {{ block.super }}
-  {% gizmo capture_map %}
+  {% if capture_map %}
+    {% gizmo capture_map %}
+  {% else %}
+    <script src="{% static 'tethys_basemaps/js/basemap_capture.js' %}"></script>
+  {% endif %}
+
   {% gizmo_dependencies css %}
   {% gizmo_dependencies js %}
   {{ capture_urls|json_script:"capture-urls" }}
+  {{ capture_view|json_script:"capture-view" }}
   <script src="{% static 'tethys_basemaps/js/basemap_capture_admin.js' %}"></script>
 {% endblock %}

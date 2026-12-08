@@ -39,6 +39,16 @@ JSONEditorWidget = optional_import(
 )
 
 
+def _format_secure_service_as_basemap(service):
+    """Format a SecureMapService as a basemap entry for a MapView gizmo."""
+    return {
+        "WMS": {
+            "control_label": service.name,
+            "url": service._generate_request(),
+        }
+    }
+
+
 @admin.register(PortalBasemapSource)
 class PortalBasemapSourceAdmin(admin.ModelAdmin):
     list_display = ("name", "basemap_type")
@@ -275,54 +285,88 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             return "No limit"
         return f"{rate:g} per second"
 
-    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
-        sources = PortalBasemapSource.objects.order_by("name")
-        basemaps = [source.format_options() for source in sources]
-        secure_map_services = SecureMapService.objects.order_by("name")
-        for service in secure_map_services:
-            basemaps.append(
-                {
-                    "WMS": {
-                        "control_label": service.name,
-                        "url": service._generate_request(),
-                    }
-                }
-            )
+    def _get_portal_basemaps(self):
+        """Get all basemaps that a new capture can be downloaded from."""
+        basemaps = [
+            source.format_options()
+            for source in PortalBasemapSource.objects.order_by("name")
+        ]
+        basemaps += [
+            _format_secure_service_as_basemap(service)
+            for service in SecureMapService.objects.order_by("name")
+        ]
+        return basemaps
 
-        new_object = object_id is None
+    def _get_capture_basemaps(self, capture, status):
+        """
+        Get all the basemaps to show on a capture's admin page.
+        If there should be no map, returns []
+        """
+        if status == BasemapCapture.StatusChoices.READY:
+            return [capture.as_basemap()]
+
+        if capture.restart_problem() is None:
+            if capture.source is not None:
+                return [capture.source.format_options()]
+            return [_format_secure_service_as_basemap(capture.secure_source)]
+
+        return []
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        capture = self.get_object(request, object_id) if object_id else None
+        if object_id and capture is None:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+
+        status = capture.refresh_status() if capture else None
 
         # Get the urls the frontend needs for getting status, cancelling the capture, and restarting it1
         status_url = cancel_url = restart_url = None
-        capture = None if new_object else self.get_object(request, object_id)
-        if (
-            capture is not None
-            and capture.refresh_status() == BasemapCapture.StatusChoices.PROCESSING
-        ):
+
+        if status == BasemapCapture.StatusChoices.PROCESSING:
             status_url = reverse("basemaps:basemap_status", args=[capture.pk])
             if capture.job_id:  # only a Dask job can be stopped from here
                 cancel_url = reverse("basemaps:capture_cancel", args=[capture.pk])
         elif capture is not None and capture.restart_problem() is None:
             restart_url = reverse("basemaps:capture_restart", args=[capture.pk])
 
-        capture_map = MapView(
-            height="60vh",
-            width="100%",
-            basemap=basemaps,
-            view=MVView(projection="EPSG:4326", center=[-98.5, 39.8], zoom=4),
-            draw=(
-                MVDraw(
-                    controls=["Pan", "Box", "Delete"],
-                    initial="Pan",
-                    output_format="GeoJSON",
+        if capture is None:
+            basemaps = self._portal_basemaps()
+        else:
+            basemaps = self._capture_basemaps(capture, status)
+
+        capture_map = None
+        if basemaps:
+            capture_map = MapView(
+                height="60vh",
+                width="100%",
+                basemap=basemaps,
+                view=MVView(projection="EPSG:4326", center=[-98.5, 39.8], zoom=4),
+                draw=(
+                    MVDraw(
+                        controls=["Pan", "Box", "Delete"],
+                        initial="Pan",
+                        output_format="GeoJSON",
+                    )
+                    if capture is None
+                    else None
+                ),
+            )
+
+        capture_view = {"show_map": capture_map is not None, "extent": None}
+        if capture is not None:
+            bounds = [capture.min_x, capture.min_y, capture.max_x, capture.max_y]
+            if None not in bounds:
+                capture_view.update(
+                    extent=bounds,
+                    min_zoom=capture.min_zoom,
+                    max_zoom=capture.max_zoom,
+                    outline=capture.area_drawn,
                 )
-                if new_object
-                else None
-            ),
-        )
 
         extra_context = {
             **(extra_context or {}),
             "capture_map": capture_map,
+            "capture_view": capture_view,
             "capture_urls": {
                 "upload": reverse("basemaps:capture_upload"),
                 "server": reverse("basemaps:capture_server"),
@@ -332,4 +376,5 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             },
             "gizmos_rendered": [],
         }
+
         return super().changeform_view(request, object_id, form_url, extra_context)

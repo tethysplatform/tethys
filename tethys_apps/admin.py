@@ -44,7 +44,7 @@ from tethys_apps.models import (
     PersistentStoreDatabaseSetting,
     ProxyApp,
 )
-from tethys_basemaps.models import PortalBasemapSource
+from tethys_basemaps.models import PortalBasemap
 from tethys_portal.optional_dependencies import (
     optional_import,
     has_module,
@@ -354,9 +354,10 @@ class UserSocialAuthInline(admin.TabularInline):
 
     refresh_button.short_description = "Refresh Token"
 
+
 class TethysAppAdminForm(forms.ModelForm):
     portal_basemaps = forms.ModelMultipleChoiceField(
-        queryset=PortalBasemapSource.objects.order_by("name"),
+        queryset=PortalBasemap.objects.order_by("name"),
         required=False,
         widget=FilteredSelectMultiple(
             verbose_name="Portal Basemaps",
@@ -372,9 +373,8 @@ class TethysAppAdminForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
 
         if self.instance.pk:
-            self.fields["portal_basemaps"].initial = (
-                self.instance.portal_basemaps.all()
-            )
+            self.fields["portal_basemaps"].initial = self.instance.portal_basemaps.all()
+
 
 class TethysAppAdmin(GuardedModelAdmin):
     form = TethysAppAdminForm
@@ -416,10 +416,7 @@ class TethysAppAdmin(GuardedModelAdmin):
 
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)
-        
-        form.instance.portal_basemaps.set(
-            form.cleaned_data["portal_basemaps"]
-        )
+        form.instance.portal_basemaps.set(form.cleaned_data["portal_basemaps"])
 
     def has_delete_permission(self, request, obj=None):
         return False

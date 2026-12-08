@@ -288,6 +288,7 @@ def capture_upload(request):
         bbox: the bounding box of the capture in EPSG:3857
         name: the capture's name
         source (optional): the name of the portal source or SecureMapService
+        area_drawn (option): "true" if the user drew the capture area
     """
     tiles = request.FILES.get("tiles")
     if tiles is None:
@@ -363,6 +364,7 @@ def capture_upload(request):
         min_y=bbox[1],
         max_x=bbox[2],
         max_y=bbox[3],
+        area_drawn=request.POST.get("area_drawn") == "true",
         created_by=request.user,
     )
     if app:
@@ -412,6 +414,7 @@ def capture_server(request):
         tile_size: the size of the tiles (256 or 512)
         dask_scheduler: the ID of the Dask scheduler to use for the capture
         max_requests_per_second: the maximum number of requests per second the capture should make
+        area_drawn: true if the user drew the capture area
     """
     try:
         plan = json.loads(request.body)
@@ -507,6 +510,7 @@ def capture_server(request):
         min_y=bbox[1],
         max_x=bbox[2],
         max_y=bbox[3],
+        area_drawn=plan.get("area_drawn") is True,
         created_by=request.user,
     )
     if app:

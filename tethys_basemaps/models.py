@@ -419,6 +419,8 @@ class BasemapCapture(PortalBasemap):
     tile_size = models.PositiveSmallIntegerField(default=256)
     max_requests_per_second = models.IntegerField(null=True, blank=True)
     downloaded_on_server = models.BooleanField(default=False)
+    area_drawn = models.BooleanField(default=False)
+
     created_by = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,

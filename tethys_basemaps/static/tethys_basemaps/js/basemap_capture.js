@@ -185,7 +185,7 @@ const BASEMAP_CAPTURE = (function () {
    * The server builds the MBTiles file inline, so this resolves with the capture's
    * final status (the upload endpoint's JSON response).
    */
-  function capture({ map, extent, name, minZoom, maxZoom, uploadUrl, csrfToken, onProgress, onUploading, app }) {
+  function capture({ map, extent, name, minZoom, maxZoom, uploadUrl, csrfToken, onProgress, onUploading, app, areaDrawn }) {
     const basemap = getCurrentBasemap(map);
     if (!basemap) {
       return Promise.reject(new Error("Select a basemap to capture."));
@@ -263,6 +263,7 @@ const BASEMAP_CAPTURE = (function () {
         form.append("name", name);
         form.append("source", basemap.label);
         form.append("app", app || "");
+        form.append("area_drawn", areaDrawn ? "true" : "false");
 
         if (onUploading) { onUploading(index.length); }
 
@@ -277,7 +278,7 @@ const BASEMAP_CAPTURE = (function () {
   }
   // Ask the server to download the tiles on a Dask worker. Rejects with error.browserOnly
   // set when only the browser can download this basemap.
-  function startServerCapture({ map, extent, name, minZoom, maxZoom, daskScheduler, maxRequestsPerSecond, serverUrl, csrfToken, app }) {
+  function startServerCapture({ map, extent, name, minZoom, maxZoom, daskScheduler, maxRequestsPerSecond, serverUrl, csrfToken, app, areaDrawn }) {
     const basemap = getCurrentBasemap(map);
     if (!basemap) {
       return Promise.reject(new Error("Select a basemap to capture."));
@@ -301,6 +302,7 @@ const BASEMAP_CAPTURE = (function () {
         max_requests_per_second: maxRequestsPerSecond,
         dask_scheduler: daskScheduler,
         app: app || "",
+        area_drawn: !!areaDrawn,
       }),
     }).then((response) => {
       if (response.ok) { return response.json(); }

@@ -8,8 +8,9 @@ $(function () {
   "use strict";
 
   const urls = JSON.parse(document.getElementById("capture-urls").textContent);
-  const map = TETHYS_MAP_VIEW.getMap();
-
+  const view = JSON.parse(document.getElementById("capture-view").textContent);
+  const map = view.show_map ? TETHYS_MAP_VIEW.getMap() : null;
+  
   const postAction = (url, failureMessage) =>
     fetch(url, {
       method: "POST",
@@ -35,6 +36,7 @@ $(function () {
   setUpBasemapDropdown();
   if (urls.status) { setUpProgress(); }
   if (urls.restart) { setUpRestart(); }
+  setUpCaptureView();
   setUpAddPage();
 
   // OpenLayers stops clicks inside map controls from Bootstrap detecting,
@@ -111,6 +113,26 @@ $(function () {
         showMessage(error.message, true);
       });
     });
+  }
+
+  function setUpCaptureView() {
+    if (!map || !view.extent) { return; }
+
+    const mapView = map.getView();
+    mapView.fit(view.extent, { maxZoom: view.max_zoom, padding: [20, 20, 20, 20] });
+    // Below min_zoom a capture has no tiles, so the map would look empty
+    if (mapView.getZoom() < view.min_zoom) { mapView.setZoom(view.min_zoom); }
+
+    if (view.outline) {
+      map.addLayer(new ol.layer.Vector({
+        source: new ol.source.Vector({
+          features: [new ol.Feature(ol.geom.Polygon.fromExtent(view.extent))],
+        }),
+        style: new ol.style.Style({
+          stroke: new ol.style.Stroke({ color: "#d33", width: 2 }),
+        }),
+      }));
+    }
   }
 
   // Add page only (on the change page, min_zoom is read-only text)
@@ -217,6 +239,8 @@ $(function () {
         return;
       }
 
+      const areaDrawn = !!(geometry && geometry.value && (JSON.parse(geometry.value).geometries || []).length);
+
       const daskScheduler = daskSchedulerInput ? daskSchedulerInput.value : "";
       const zooms = {
         minZoom: parseInt(minZoom.value, 10),
@@ -224,7 +248,7 @@ $(function () {
       };
 
       const browserCapture = () => BASEMAP_CAPTURE.capture({
-        map, extent, name, ...zooms,
+        map, extent, name, areaDrawn,...zooms,
         csrfToken: get_csrf_token(),
         uploadUrl: urls.upload,
         onProgress: (done, total) => {
@@ -243,7 +267,7 @@ $(function () {
       if (daskScheduler) {
         showStatus("Starting the download on the server…");
         job = BASEMAP_CAPTURE.startServerCapture({
-          map, extent, name, ...zooms, daskScheduler,
+          map, extent, name, areaDrawn, ...zooms, daskScheduler,
           maxRequestsPerSecond: getRate(),
           serverUrl: urls.server,
           csrfToken: get_csrf_token(),
