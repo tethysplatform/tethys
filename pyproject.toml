@@ -51,7 +51,7 @@ dependencies = [
 # Unpin once we drop support for Django 4.2 in Tethys.
 test = ["pytest", "pytest-django<4.13", "pytest-cov", "requests_mock"]
 lint = ["flake8", "black"]
-tethys_basemaps = ["rasterio", "large-image-source-rasterio", "pillow"]
+tethys_basemaps = ["rasterio", "large-image-source-rasterio"]
 
 [project.urls]
 homepage = "http://tethysplatform.org/"

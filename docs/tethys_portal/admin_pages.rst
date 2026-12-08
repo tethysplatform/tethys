@@ -9,6 +9,7 @@ Administrator Pages
 
    admin_pages/auth_token
    admin_pages/authentication_auth
+   admin_pages/basemaps
    admin_pages/tethys_apps/common_settings
    admin_pages/tethys_apps/custom_settings
    admin_pages/tethys_apps/installed_apps_and_exts
