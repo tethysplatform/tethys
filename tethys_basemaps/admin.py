@@ -319,7 +319,7 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
 
         status = capture.refresh_status() if capture else None
 
-        # Get the urls the frontend needs for getting status, cancelling the capture, and restarting it1
+        # Get the urls the frontend needs for getting status, cancelling the capture, and restarting it
         status_url = cancel_url = restart_url = None
 
         if status == BasemapCapture.StatusChoices.PROCESSING:
@@ -330,9 +330,9 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             restart_url = reverse("basemaps:capture_restart", args=[capture.pk])
 
         if capture is None:
-            basemaps = self._portal_basemaps()
+            basemaps = self._get_portal_basemaps()
         else:
-            basemaps = self._capture_basemaps(capture, status)
+            basemaps = self._get_capture_basemaps(capture, status)
 
         capture_map = None
         if basemaps:
