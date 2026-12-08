@@ -185,7 +185,7 @@ class BasemapCaptureForm(forms.ModelForm):
     max_requests_per_second = forms.IntegerField(
         required=False,
         label="Max Requests Per Second",
-        max_value=settings.BASEMAP_CAPTURE_SECURE_MAX_RATE,
+        max_value=settings.BASEMAP_CAPTURE_MAX_RATE,
         min_value=1,
         help_text="For server downloads only. Helps avoid hitting rate limits. Leave blank for no limit.",
         widget=forms.NumberInput(attrs={"step": 1, "placeholder": "No limit"}),

@@ -239,7 +239,7 @@ def test_basemap_capture_form_fields():
     rate = form.fields["max_requests_per_second"]
     assert not rate.required
     assert rate.min_value == 1
-    assert rate.max_value == settings.BASEMAP_CAPTURE_SECURE_MAX_RATE
+    assert rate.max_value == settings.BASEMAP_CAPTURE_MAX_RATE
 
 
 def test_basemap_capture_form_valid(db):

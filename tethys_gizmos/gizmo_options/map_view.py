@@ -432,7 +432,7 @@ class MapView(TethysGizmoOptions):
                 # Pass the basemap capture information to the front-end
                 capture["basemap_capture_schedulers"] = self._capture_schedulers()
                 capture["basemap_capture_max_rate"] = (
-                    settings.BASEMAP_CAPTURE_SECURE_MAX_RATE
+                    settings.BASEMAP_CAPTURE_MAX_RATE
                 )
                 capture["basemap_capture_app"] = getattr(app, "db_object", app).package
             # If the user doesn't have capture permissions, don't show the basemap capture controls

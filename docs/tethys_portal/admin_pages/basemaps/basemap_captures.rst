@@ -114,9 +114,15 @@ Request Rate
 Many tile services limit how fast tiles can be downloaded. For server downloads, use
 ``Max requests per second`` to stay under the limit; leave it blank for no limit. Captures from
 Secure Map Services are limited to 50 requests per second when it is left blank.
-The highest value that can be entered is set by the ``BASEMAP_CAPTURE_SECURE_MAX_RATE`` setting
+The highest value that can be entered is set by the ``BASEMAP_CAPTURE_MAX_RATE`` setting
 in the ``settings`` section of the :file:`portal_config.yml` file (see
 :ref:`tethys_portal_config_settings`). The default is 100.
+
+You can set the maximum request rate for server downloads by configuring the ``BASEMAP_CAPTURE_MAX_RATE`` setting in the :file:`portal_config.yml` file by editing the file manually or using the following command:
+
+.. code-block:: bash
+
+   tethys settings --set BASEMAP_CAPTURE_MAX_RATE <value>
 
 Capture Status
 ==============

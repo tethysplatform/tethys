@@ -714,8 +714,8 @@ for settings_module in ADDITIONAL_SETTINGS_FILES:
 # TODO backward compatibility setting. Remove in Tethys 5.0
 USE_OLD_WORKSPACES_API = portal_config_settings.pop("USE_OLD_WORKSPACES_API", True)
 
-BASEMAP_CAPTURE_SECURE_MAX_RATE = portal_config_settings.pop(
-    "BASEMAP_CAPTURE_SECURE_MAX_RATE", 100
+BASEMAP_CAPTURE_MAX_RATE = portal_config_settings.pop(
+    "BASEMAP_CAPTURE_MAX_RATE", 100
 )
 
 # Add any additional specified settings to module

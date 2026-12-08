@@ -469,7 +469,7 @@ class TestMapView(unittest.TestCase):
         mock_gaa.assert_called_with(mock_request2)
         mock_gab.assert_called_with(mock_app2)
 
-    @override_settings(BASEMAP_CAPTURE_SECURE_MAX_RATE=23)
+    @override_settings(BASEMAP_CAPTURE_MAX_RATE=23)
     @mock.patch("tethys_gizmos.gizmo_options.map_view.MapView._capture_schedulers")
     @mock.patch("tethys_gizmos.gizmo_options.map_view.can_capture")
     @mock.patch("tethys_gizmos.gizmo_options.map_view.get_active_app")
