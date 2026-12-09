@@ -26,6 +26,7 @@ from tethys_basemaps.models import (
     BasemapImage,
     BasemapImageSource,
 )
+from tethys_basemaps.tasks import count_tiles
 from tethys_gizmos.gizmo_options import MapView, MVView, MVDraw
 from tethys_portal.dependencies import vendor_static_dependencies
 from tethys_portal.optional_dependencies import has_module, optional_import
@@ -321,6 +322,7 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
 
         # Get the urls the frontend needs for getting status, cancelling the capture, and restarting it
         status_url = cancel_url = restart_url = None
+        restart_info = restart_problem = None
 
         if status == BasemapCapture.StatusChoices.PROCESSING:
             status_url = reverse("basemaps:basemap_status", args=[capture.pk])
@@ -328,6 +330,18 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
                 cancel_url = reverse("basemaps:capture_cancel", args=[capture.pk])
         elif capture is not None and capture.restart_problem() is None:
             restart_url = reverse("basemaps:capture_restart", args=[capture.pk])
+
+            restart_info = {
+                "status": status,
+                "kept": capture.resumable_tiles(),
+                "total": count_tiles(
+                    [capture.min_x, capture.min_y, capture.max_x, capture.max_y],
+                    capture.min_zoom,
+                    capture.max_zoom,
+                ),
+            }
+        elif capture is not None and capture.downloaded_on_server and status in (BasemapCapture.StatusChoices.FAILED, BasemapCapture.StatusChoices.CANCELLED):
+            restart_problem = capture.restart_problem()
 
         if capture is None:
             basemaps = self._get_portal_basemaps()
@@ -352,7 +366,7 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
                 ),
             )
 
-        capture_view = {"show_map": capture_map is not None, "extent": None}
+        capture_view = {"show_map": capture_map is not None, "extent": None, "restart": restart_info, "restart_problem": restart_problem}
         if capture is not None:
             bounds = [capture.min_x, capture.min_y, capture.max_x, capture.max_y]
             if None not in bounds:

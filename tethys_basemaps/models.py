@@ -573,10 +573,32 @@ class BasemapCapture(PortalBasemap):
             conn.close()
         return row[0] if row else None
 
+    def can_resume(self):
+        """Find whether a failed server download left a partial MBTiles file to continue from."""
+        return (
+            self.status == self.StatusChoices.FAILED
+            and self.downloaded_on_server
+            and bool(self.mbtiles_file)
+            and os.path.exists(f"{self.mbtiles_file.path}.partial")
+        )
+
+    def resumable_tiles(self):
+        """Get how many tiles a restart would keep, or 0 if it would start over."""
+        if not self.can_resume():
+            return 0
+        import sqlite3
+
+        uri = Path(f"{self.mbtiles_file.path}.partial").as_uri() + "?mode=ro"
+        try:
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+                return conn.execute("SELECT count(*) FROM tiles").fetchone()[0]
+        except sqlite3.Error:
+            return 0
+
     def restart_problem(self):
         """Why this capture can't be restarted, or None if it can."""
-        if self.status != self.StatusChoices.CANCELLED:
-            return "Only a cancelled capture can be restarted."
+        if self.status not in (self.StatusChoices.CANCELLED, self.StatusChoices.FAILED):
+            return "Only a cancelled or failed capture can be restarted."
         if not self.downloaded_on_server:
             return (
                 "Only captures downloaded on the server can be restarted. "
@@ -584,6 +606,8 @@ class BasemapCapture(PortalBasemap):
             )
         if self.source_id is None and self.secure_source_id is None:
             return "The basemap this capture was downloaded from no longer exists."
+        if self.dask_scheduler_id is None:
+            return "The Dask scheduler this capture ran on no longer exists."
         return None
 
     def delete_files(self):

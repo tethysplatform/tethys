@@ -40,6 +40,7 @@ from tethys_basemaps.models import (
     BasemapCapture,
     BasemapImage,
     BasemapImageSource,
+    remove_files
 )
 from tethys_basemaps.permissions import (
     can_capture,
@@ -530,7 +531,7 @@ def capture_server(request):
 
 
 @sensitive_variables("templates", "headers", "layer")  # the tile URLs can hold API keys
-def _submit_server_download(capture, source, templates, headers, user):
+def _submit_server_download(capture, source, templates, headers, user, resume=False):
     """
     Start the Dask job that downloads a capture's tiles, from the plan stored on it.
     """
@@ -558,6 +559,7 @@ def _submit_server_download(capture, source, templates, headers, user):
             progress_path=capture.progress_path,
             concurrency=concurrency,
             cancel_path=capture.cancel_path,
+            resume=resume,
         )
     except Exception as e:
         log.exception("Could not start server download for capture %s", capture.pk)
@@ -619,9 +621,12 @@ def capture_tile(request, capture_id, z, x, y):
 
 @staff_member_required
 @require_POST
-@sensitive_variables("templates")
+@sensitive_variables("templates", "headers")
 def capture_restart(request, capture_id):
-    """Download a cancelled server capture again, from the start, with its original plan."""
+    """
+    Run a cancelled or failed server capture again with its original plan. A failed
+    run that kept its partial MBTiles file continues from the tiles it already has.
+    """
     try:
         capture = BasemapCapture.objects.select_related("source", "secure_source").get(
             pk=capture_id
@@ -639,24 +644,35 @@ def capture_restart(request, capture_id):
     except (BrowserOnlySource, ValueError) as e:
         return HttpResponseBadRequest(str(e))
 
-    # Claim it with a conditional update so a double click can't start two downloads.
-    # The new run gets its own files: the cancelled task may still be shutting down.
-    claimed = BasemapCapture.objects.filter(
-        pk=capture.pk, status=BasemapCapture.StatusChoices.CANCELLED
-    ).update(
-        status=BasemapCapture.StatusChoices.PROCESSING,
-        error_message="",
-        mbtiles_file=capture.unique_output_name(capture.name),
-        job=None,
+    resume = capture.can_resume()
+    fields = {
+        "status": BasemapCapture.StatusChoices.PROCESSING,
+        "error_message": "",
+        "job": None,
+    }
+    if not resume:
+        # A fresh run gets its own files: a cancelled task may still be shutting down,
+        # and one cancelled while queued never removes its cancel flag.
+        fields["mbtiles_file"] = capture.unique_output_name(capture.name)
+
+    # Only claim it if it's still in the state we checked: if there is more than one restart,
+    # the database lets just one of these updates match, and the other gets a 409
+    claimed = BasemapCapture.objects.filter(pk=capture.pk, status=capture.status).update(
+        **fields
     )
     if not claimed:
         return JsonResponse(
-            {"error": "The capture is no longer cancelled."}, status=409
+            {"error": "The capture changed while restarting. Refresh and try again."},
+            status=409,
         )
 
     capture.refresh_from_db()
-    _submit_server_download(capture, source, templates, headers, request.user)
-    # Earlier runs' leftovers (e.g. a flag from a run cancelled before it started)
+    if resume:
+        # Clear out any left over files from the last run before starting a new one
+        remove_files(capture.result_path, capture.progress_path, capture.cancel_path)
+    _submit_server_download(
+        capture, source, templates, headers, request.user, resume=resume
+    )
     total = count_tiles(
         [capture.min_x, capture.min_y, capture.max_x, capture.max_y],
         capture.min_zoom,

@@ -36,6 +36,7 @@ $(function () {
   setUpBasemapDropdown();
   if (urls.status) { setUpProgress(); }
   if (urls.restart) { setUpRestart(); }
+  else if (view.restart_problem) { showMessage(`This capture can't be restarted: ${view.restart_problem}`); }
   setUpCaptureView();
   setUpAddPage();
 
@@ -95,21 +96,35 @@ $(function () {
       });
   }
 
-  function setUpRestart() {
-    showMessage("This capture was cancelled. Restart it to download it again from the start.");
+function setUpRestart() {
+    const restart = view.restart || {};
+    const resuming = restart.kept > 0;
+    const label = resuming ? "Resume capture" : "Restart capture";
+
+    if (resuming) {
+      showMessage(
+        `This capture stopped partway. Resume it to keep the ${restart.kept.toLocaleString()} ` +
+        `tiles already downloaded and fetch the rest of the ${restart.total.toLocaleString()}.`
+      );
+    } else if (restart.status === "failed") {
+      showMessage("This capture failed with no tiles saved. Restart it to download it again from the start.");
+    } else {
+      showMessage("This capture was cancelled. Restart it to download it again from the start.");
+    }
+
     const restartButton = document.createElement("input");
     restartButton.type = "button";
     restartButton.className = "button default";
-    restartButton.value = "Restart capture";
+    restartButton.value = label;
     restartButton.style.marginLeft = "1em";
     message.after(restartButton);
 
     restartButton.addEventListener("click", () => {
       restartButton.disabled = true;
-      restartButton.value = "Restarting…";
-      postAction(urls.restart, "The capture could not be restarted").catch((error) => {
+      restartButton.value = resuming ? "Resuming…" : "Restarting…";
+      postAction(urls.restart, `The capture could not be ${resuming ? "resumed" : "restarted"}`).catch((error) => {
         restartButton.disabled = false;
-        restartButton.value = "Restart capture";
+        restartButton.value = label;
         showMessage(error.message, true);
       });
     });
