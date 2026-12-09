@@ -143,11 +143,17 @@ const BASEMAP_CAPTURE_CONTROL = (function () {
     container.after(wrapper);
 
     // Line it up with the basemap picker and keep it the same size as the picker button
+    // Line it up with the basemap picker, keep it the same size as the picker button,
+    // and leave the same gap after the picker as the picker leaves after the zoom buttons
+    const zoom = container.parentElement.querySelector(".ol-zoom");
     const position = () => {
       button.style.width = `${toggle.offsetWidth}px`;
       button.style.height = `${toggle.offsetHeight}px`;
+      const gap = zoom
+        ? container.getBoundingClientRect().left - zoom.getBoundingClientRect().right
+        : 8;
       wrapper.style.top = `${container.offsetTop}px`;
-      wrapper.style.left = `${container.offsetLeft + container.offsetWidth + 8}px`;
+      wrapper.style.left = `${container.offsetLeft + container.offsetWidth + gap}px`;
     };
     position();
     window.addEventListener("resize", position);
