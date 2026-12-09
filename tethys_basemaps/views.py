@@ -18,7 +18,6 @@ import uuid
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
-from django.contrib.auth.decorators import login_required
 from django.core.files.storage import default_storage
 from django.http import (
     HttpResponse,
@@ -31,6 +30,7 @@ from django.urls import reverse
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST
 
+from tethys_apps.decorators import login_required
 from tethys_apps.models import TethysApp
 from tethys_basemaps.capture_sources import BrowserOnlySource, source_tile_templates
 from tethys_basemaps.jobs import run_basemap_task
@@ -41,7 +41,11 @@ from tethys_basemaps.models import (
     BasemapImage,
     BasemapImageSource,
 )
-from tethys_basemaps.permissions import can_capture
+from tethys_basemaps.permissions import (
+    can_capture,
+    can_view_basemap,
+    capture_permission_required,
+)
 from tethys_basemaps.tasks import build_mbtiles, count_tiles, fetch_and_build_mbtiles
 from tethys_compute.models import DaskScheduler
 from tethys_services.models import SecureMapService
@@ -64,11 +68,6 @@ def _get_capture_app(request, package):
 
     Returns (app or None, error_response or None)
     """
-    if not can_capture(request.user):
-        return None, JsonResponse(
-            {"error": "You don't have permission to capture basemaps"}, status=403
-        )
-
     if not package:
         if (
             request.user.is_staff
@@ -161,6 +160,8 @@ def _concurrency_for(rate):
 @login_required
 def image_tile(request, image_id, z, x, y):
     """Serve one XYZ tile rendered from an image's COG."""
+    from large_image.exceptions import TileSourceXYZRangeError
+
     try:
         image = BasemapImage.objects.get(
             pk=image_id, status=BasemapImage.StatusChoices.READY
@@ -168,16 +169,23 @@ def image_tile(request, image_id, z, x, y):
     except BasemapImage.DoesNotExist:
         return HttpResponse("Image not found or not ready.", status=404)
 
+    if not can_view_basemap(request.user, image):
+        return HttpResponse(
+            "You do not have permission to view this basemap image.", status=403
+        )
+
     try:
         tile = _get_tile_source(image.generated_file.path).getTile(x, y, z)
-    except Exception as e:
-        print(e)
+    except TileSourceXYZRangeError:
         return HttpResponse(status=204)
+    except Exception as e:
+        log.exception(f"Error fetching tile: {e}")
+        return HttpResponse(status=500)
 
     return HttpResponse(tile, content_type="image/png")
 
 
-@login_required
+@staff_member_required
 def original_image_source(request, source_id):
     """One of an image's original uploaded files, for the georeference map's preview."""
     try:
@@ -278,6 +286,7 @@ def _capture_response(capture, tiles):
 
 @login_required
 @require_POST
+@capture_permission_required
 def capture_upload(request):
     """
     Save tiles fetched in the browser as a BasemapCapture (an MBTiles file).
@@ -400,6 +409,7 @@ def capture_upload(request):
 
 @login_required
 @require_POST
+@capture_permission_required
 @sensitive_variables("templates", "headers", "layer")
 def capture_server(request):
     """
@@ -594,6 +604,11 @@ def capture_tile(request, capture_id, z, x, y):
         )
     except BasemapCapture.DoesNotExist:
         return HttpResponse("Capture not found or not ready.", status=404)
+
+    if not can_view_basemap(request.user, capture):
+        return HttpResponse(
+            "You do not have permission to view this capture.", status=403
+        )
 
     tile = capture.get_tile(z, x, y)
     if tile is None:
