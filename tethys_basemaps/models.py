@@ -217,7 +217,7 @@ class BasemapImage(PortalBasemap):
             self.error_message = ""
             self.job = None
             self.save(
-                update_fields=["generated_file", "status", "error_message", "job"]
+                update_fields=["generated_file", "status", "error_message", "job", "updated_at"]
             )
 
         try:
@@ -347,7 +347,24 @@ class BasemapImage(PortalBasemap):
         """
         return f"{self.generated_file.path}.cancel" if self.generated_file else None
 
+    def get_largest_source_pixel_amount(self):
+        """Pixel count of the biggest source image (header only, nothing is read)."""
+        import warnings
+        import rasterio
+        from rasterio.errors import NotGeoreferencedWarning, RasterioError
 
+        biggest = 0
+        for source in self.sources.all():
+            if not source.source_file:
+                continue
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", NotGeoreferencedWarning)
+                    with rasterio.open(source.source_file.path) as src:
+                        biggest = max(biggest, src.width * src.height)
+            except RasterioError:
+                continue
+        return biggest
 class BasemapImageSource(models.Model):
     """Uploaded image in a BasemapImage's mosaic."""
 

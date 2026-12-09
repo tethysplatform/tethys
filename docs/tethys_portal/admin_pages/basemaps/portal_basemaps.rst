@@ -5,7 +5,7 @@ Portal Basemaps
 ***************
 
 A portal basemap shows tiles from an online map service. It can be a public service
-(``ESRI``, ``CartoDB``, ``OpenStreetMap`` or ``Azure``) or any ``XYZ`` or ``WMS``
+(``ESRI``, ``CartoDB``, ``OpenStreetMap``, or ``Azure``) or any ``XYZ`` or ``WMS``
 service, including one your organization hosts, such as a GeoServer instance.
 Portal basemaps are managed under ``TETHYS BASEMAPS`` > ``Portal Basemaps``.
 
@@ -32,11 +32,11 @@ XYZ
 Tiles from a URL template that contains ``{z}``, ``{x}``, and ``{y}``. A range such as
 ``{a-c}`` can be used for tile servers with several subdomains.
 
-``url`` (required) - The tile URL template.
+* ``url`` (required) - The tile URL template.
 
 .. code-block:: json
 
-   {
+    {
         "url": "https://tiles.example.com/{z}/{x}/{y}.png",
         "attributions": "© Example Organization"
     }
@@ -66,19 +66,21 @@ The standard OpenStreetMap tiles. No options are needed, so ``Options`` can be `
 
 CartoDB
 -------
+CARTO's light and dark basemaps.
+
 * ``style`` - ``light`` or ``dark``. Defaults to ``light``.
 * ``labels`` - ``true`` or ``false``. Defaults to ``true``.
 
 .. code-block:: json
 
     {"style": "dark", "labels": false}
-
+    
 ESRI
 ----
 ArcGIS Online basemaps.
 
 * ``layer`` - The ArcGIS map service to use. Defaults to ``World_Street_Map``. Other possible
-  values include ``World_Imagery``, ``World_Topo_Map``, ``World_Terrain_Base``, ``World_Shaded_Relief``, \
+  values include ``World_Imagery``, ``World_Topo_Map``, ``World_Terrain_Base``, ``World_Shaded_Relief``,
   ``World_Physical_Map``, ``NatGeo_World_Map``, and ``Ocean_Basemap``.
 
 .. code-block:: json

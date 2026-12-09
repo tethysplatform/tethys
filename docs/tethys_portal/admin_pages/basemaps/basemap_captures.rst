@@ -34,8 +34,8 @@ A capture's tiles are downloaded in one of two ways:
   The page must stay open until the capture finishes. This works with any basemap the map can
   show, but only if its tile server allows downloads from other sites. Browser captures cannot be restarted.
 * **On the server** - A Dask scheduler downloads the tiles, so the page can be closed
-  while the capture runs. At least one Dask scheduler must be set up under ``TETHYS COMPUTE`` > ``Dask Schedulers`` (see :ref:`dask-schedulers-label`). Server downloads can be cancelled and
-  restarted, and the request rate can be limited (see `Request Rate`_).
+  while the capture runs. At least one Dask scheduler must be set up under ``TETHYS COMPUTE`` > ``Dask Schedulers`` (see :ref:`dask-schedulers-label`).  
+  Server downloads can be cancelled, restarted, and resumed (see `Restarting a Server Download`_), and the request rate can be limited (see `Request Rate`_).
 
 Server downloads support portal basemaps of type ``XYZ``, ``WMS``, ``ESRI``, ``CartoDB``, and
 ``Azure``, and Secure Map Services of type ``ImageWMS`` (see :ref:`secure_map_services_api`).
@@ -116,18 +116,33 @@ Many tile services limit how fast tiles can be downloaded. For server downloads,
 Secure Map Services are limited to 50 requests per second when it is left blank.
 The highest value that can be entered is set by the ``BASEMAP_CAPTURE_MAX_RATE`` setting
 in the ``settings`` section of the :file:`portal_config.yml` file (see
-:ref:`tethys_portal_config_settings`). The default is 100.
-
-You can set the maximum request rate for server downloads by configuring the ``BASEMAP_CAPTURE_MAX_RATE`` setting in the :file:`portal_config.yml` file by editing the file manually or using the following command:
+:ref:`tethys_portal_config_settings`). The default is 100. Edit the file manually, or use:
 
 .. code-block:: bash
 
    tethys settings --set BASEMAP_CAPTURE_MAX_RATE <value>
 
+Restarting a Server Download
+============================
+When a server download fails or is cancelled, its page in the admin pages shows a button
+for downloading it again with the same area, zoom levels, and request rate. The button's
+label depends on whether the download saved any tiles before it stopped:
+
+* ``Resume capture`` - The download failed after saving some tiles. Clicking the button
+  keeps those tiles and downloads only the rest, so a download that failed partway, for
+  example because the tile service started refusing requests, does not start over. The
+  page says how many tiles will be kept.
+* ``Restart capture`` - The download was cancelled, or it failed before saving any
+  tiles. Clicking the button downloads the capture again from the start.
+
+The button is shown only if the basemap and the Dask scheduler the download used still
+exist. If either was deleted, the page shows why the capture can't be restarted instead.
+Browser captures never show the button; make a new capture instead.
+
 Capture Status
 ==============
 
-The following table details each possible status of a basemap capture
+The following table details each possible status of a basemap capture:
 
 .. list-table::
    :header-rows: 1
@@ -137,14 +152,17 @@ The following table details each possible status of a basemap capture
      - Details
    * - **Processing**
      - The tiles are being downloaded or the MBTiles file is being built. The capture's
-       page shows the progress, and you can leave the page while it runs.
+       page shows the progress, and you can leave the page while a server download runs.
+       A browser capture that stops while the portal is building it is marked **Failed**
+       after the ``BASEMAP_INLINE_RUN_TIMEOUT`` time limit (see
+       :ref:`admin_pages_basemaps_large_images`).
    * - **Ready**
      - The capture can be used. Only ready captures can be selected for apps.
    * - **Failed**
-     - The capture could not be made. Its page shows the error message.
+     - The capture could not be made. Its page shows the error message. A failed server
+       download can be resumed or restarted (see `Restarting a Server Download`_).
    * - **Cancelled**
-     - The capture was stopped before it finished. A server download can be stopped with the
-       ``Cancel capture`` button on its page, and the tiles downloaded so far are discarded.
-       A cancelled server download can be started again from the beginning by pressing
-       ``Restart capture``, as long as the basemap it was downloaded from still exists.
-       To redo a browser capture, make a new capture.
+     - The capture was stopped before it finished. A server download can be stopped with
+       the ``Cancel capture`` button on its page, and the tiles downloaded so far are
+       discarded. A cancelled server download can be restarted from the beginning (see
+       `Restarting a Server Download`_). To redo a browser capture, make a new capture.

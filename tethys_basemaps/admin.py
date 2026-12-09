@@ -9,6 +9,7 @@
 
 from pathlib import Path
 
+from django.conf import settings
 from django.contrib import admin, messages
 from django.db.models import JSONField
 from django.http import HttpResponseRedirect
@@ -127,24 +128,40 @@ class BasemapImageAdmin(admin.ModelAdmin):
         # The images are saved with the inlines, so the mosaic is built after them
         super().save_related(request, form, formsets, change)
         obj = form.instance
-        restart = change and obj.status == BasemapImage.StatusChoices.CANCELLED
-        # A new, replaced, moved, reordered or deleted image changes the mosaic
-        if self._images_changes(formsets) or restart:
-            try:
-                obj.start_generation(
-                    request.user, dask_scheduler=form.cleaned_data.get("dask_scheduler")
-                )
-            except Exception:
-                # Refresh the object from the database to get the latest status and error message set in start_generation
-                obj.refresh_from_db()
-                self.message_user(
-                    request,
-                    "There was an error processing the uploaded image. See its error message for more details.",
-                    level=messages.ERROR,
-                )
-                return
-            if obj.status == BasemapImage.StatusChoices.PROCESSING:
-                request._basemap_note = ("It is being processed.", messages.SUCCESS)
+        restart = change and obj.status in (BasemapImage.StatusChoices.CANCELLED, BasemapImage.StatusChoices.FAILED)
+        if not (self._images_changes(formsets) or restart):
+            return
+
+        dask_scheduler = form.cleaned_data.get("dask_scheduler")
+        limit = settings.BASEMAP_INLINE_MAX_PIXELS
+        if dask_scheduler is None and obj.get_largest_source_pixel_amount() > limit:
+            BasemapImage.objects.filter(pk=obj.pk).update(
+                status=BasemapImage.StatusChoices.FAILED,
+                error_message="This image is too large to build during a save. "
+                "Choose a Dask scheduler and save again.",
+            )
+            obj.refresh_from_db()
+            self.message_user(
+                request,
+                "The image is too large to build without Dask. Choose a Dask scheduler and save again.",
+                level=messages.ERROR,
+            )
+            return
+        try:
+            obj.start_generation(
+                request.user, dask_scheduler
+            )
+        except Exception:
+            # Refresh the object from the database to get the latest status and error message set in start_generation
+            obj.refresh_from_db()
+            self.message_user(
+                request,
+                "There was an error processing the uploaded image. See its error message for more details.",
+                level=messages.ERROR,
+            )
+            return
+        if obj.status == BasemapImage.StatusChoices.PROCESSING:
+            request._basemap_note = ("It is being processed.", messages.SUCCESS)
 
     def response_add(self, request, obj, post_url_continue=None):
         response = super().response_add(request, obj, post_url_continue)

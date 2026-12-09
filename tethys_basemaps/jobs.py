@@ -100,6 +100,25 @@ def _dask_task_state(job):
     finally:
         client.close()
 
+def _fail_if_inline_run_died(record, job_type):
+    """
+    Mark an inline run as failed once it has exceeded the time limit.
+    """
+    from django.conf import settings
+    from django.utils import timezone
+
+    limit = settings.BASEMAP_INLINE_RUN_TIMEOUT
+    if record.status != "processing" or record.updated_at is None:
+        return
+    if (timezone.now() - record.updated_at).total_seconds() < limit:
+        return
+    type(record).objects.filter(pk=record.pk, status="processing").update(
+        status="failed",
+        error_message=f"The {job_type} stopped before it finished, probably because the web "
+        "server timed out or ran out of memory. Choose a Dask scheduler and try again.",
+    )
+    record.refresh_from_db()
+
 
 def refresh_from_result_file(record, apply_result, job_type):
     """
@@ -129,6 +148,7 @@ def refresh_from_result_file(record, apply_result, job_type):
     # If the result file isn't ready, check the status of the task
     job = record.job if record.job_id else None
     if job is None:
+        _fail_if_inline_run_died(record, job_type)
         return
 
     state, error = _dask_task_state(job)
