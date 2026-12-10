@@ -33,30 +33,14 @@ $(function () {
     message.hidden = false;
   };
 
-  setUpBasemapDropdown();
   if (urls.status) { setUpProgress(); }
   if (urls.restart) { setUpRestart(); }
   else if (view.restart_problem) { showMessage(`This capture can't be restarted: ${view.restart_problem}`); }
   setUpCaptureView();
   setUpAddPage();
 
-  // OpenLayers stops clicks inside map controls from Bootstrap detecting,
-  // so toggle the basemap dropdown directly.
-  function setUpBasemapDropdown() {
-    const container = document.getElementById("basemap_dropdown_container");
-    if (!container) { return; }
-    const toggle = document.getElementById("basemap_dropdown");
-    container.addEventListener("click", (e) => {
-      if (e.target.closest("#basemap_dropdown")) {
-        bootstrap.Dropdown.getOrCreateInstance(toggle).toggle();
-      } else if (e.target.closest(".basemap-option")) {
-        bootstrap.Dropdown.getOrCreateInstance(toggle).hide();
-      }
-    });
-  }
-
   function setUpProgress() {
-    showMessage("Processing… You can leave this page; the capture keeps running.");
+    showMessage("Processing… You can leave this page; the capture will continue running.");
 
     if (urls.cancel) {
       const cancelButton = document.createElement("input");
@@ -83,16 +67,19 @@ $(function () {
     const report = BASEMAP_CAPTURE.progressReporter();
     BASEMAP_CAPTURE.waitForCapture(
       { status: "processing", status_url: urls.status },
-      (s) => { showMessage(`${report(s)} You can leave this page; it keeps running.`); }
+      (s) => { showMessage(`${report(s)} You can leave this page; the capture will continue running.`); },
+      {
+        onRetry: () => showMessage(
+          "Couldn't reach the server to check progress. Retrying… The capture will continue running on the server.",
+          true
+        ),
+      }
     )
       // reload so the status and error fields are current
       .then(() => window.location.reload())
       .catch((error) => {
-        if (error instanceof TypeError || /could not check/i.test(error.message)) {
-          showMessage(error.message, true);
-        } else {
-          window.location.reload();
-        }
+        if (error.fatal) { showMessage(error.message, true); }
+        else { window.location.reload(); }  // the capture failed: show its status and error
       });
   }
 

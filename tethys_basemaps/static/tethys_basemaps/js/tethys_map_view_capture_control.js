@@ -282,6 +282,8 @@ const BASEMAP_CAPTURE_CONTROL = (function () {
         return BASEMAP_CAPTURE.waitForCapture(result, (s) => {
           if (s.total) { showProgress(s.done, s.total); }
           showStatus(report(s));
+        }, {
+          onRetry: () => showStatus("Couldn't reach the server to check progress. Retrying…", true),
         });
       })
       .then((result) => {

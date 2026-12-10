@@ -31,6 +31,10 @@ class CloudpickledTask:
         return cloudpickle.loads, (cloudpickle.dumps(self.func),)
 
 
+def _open_client(job):
+    scheduler = type(job.scheduler).objects.get(pk=job.scheduler_id)
+    return scheduler.client
+
 def run_basemap_task(
     func,
     *args,
@@ -88,7 +92,7 @@ def _dask_task_state(job):
     if not job.key or job.scheduler is None:
         return "unknown", None
     try:
-        client = job.scheduler.client
+        client = _open_client(job)
     except Exception:
         log.exception("Could not connect to the Dask scheduler for job %s", job.pk)
         return "unknown", None
@@ -183,7 +187,7 @@ def cancel_dask_task(job):
     if not job.key or job.scheduler is None:
         return
     try:
-        client = job.scheduler.client
+        client = _open_client(job)
     except Exception:
         log.exception(f"Could not connect to the Dask scheduler to cancel job {job.pk}")
         return

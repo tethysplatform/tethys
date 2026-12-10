@@ -318,26 +318,46 @@ const BASEMAP_CAPTURE = (function () {
 
   // Poll the capture's status until it's ready or failed. onStatus(s) is called on each check
   // (server downloads include s.done and s.total).
-  function waitForCapture(result, onStatus, interval = 2000) {
+  function waitForCapture(result, onStatus, { interval = 2000, maxInterval = 30000, onRetry = null } = {}) {
     if (result.status !== "processing") { return Promise.resolve(result); }
 
-    const poll = () => new Promise((resolve) => setTimeout(resolve, interval))
-      .then(() => fetch(result.status_url, { credentials: "same-origin" }))
+    const fatal = (text) => Object.assign(new Error(text), { fatal: true });
+
+    const check = () => fetch(result.status_url, { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
-        if (!response.ok) {
-          throw new Error(`Could not check the capture status (HTTP ${response.status}).`);
+        // An expired session redirects to the login page instead of returning JSON
+        if (response.redirected || response.status === 401 || response.status === 403) {
+          throw fatal("Your session has ended or you no longer have access. Reload the page to sign in.");
         }
+        if (response.status === 404) {
+          throw fatal("This capture no longer exists.");
+        }
+        if (!response.ok) { throw new Error(`HTTP ${response.status}`); }
         return response.json();
-      })
-      .then((s) => {
-        if (s.status === "ready") { return { ...result, ...s }; }
-        if (s.status === "failed") { throw new Error(s.error || "The capture could not be built."); }
-        if (s.status !== "processing") { return { ...result, ...s }; }  // e.g. cancelled
-        if (onStatus) { onStatus(s); }
-        return poll();
       });
 
-    return poll();
+    let failures = 0;
+    const poll = (delay) => new Promise((resolve) => setTimeout(resolve, delay))
+      .then(check)
+      .then(
+        (s) => {
+          failures = 0;
+          if (s.status === "ready") { return { ...result, ...s }; }
+          if (s.status === "failed") { throw new Error(s.error || "The capture could not be built."); }
+          if (s.status !== "processing") { return { ...result, ...s }; }  // e.g. cancelled
+          if (onStatus) { onStatus(s); }
+          return poll(interval);
+        },
+        (error) => {
+          if (error.fatal) { throw error; }
+          failures++;
+          const next = Math.min(interval * 2 ** failures, maxInterval);
+          if (onRetry) { onRetry(error); }
+          return poll(next);
+        }
+      );
+
+    return poll(interval);
   }
 
   // Rough tiles per second when nothing caps the rate. Rough guesses:

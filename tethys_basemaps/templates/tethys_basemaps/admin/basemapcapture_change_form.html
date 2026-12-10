@@ -8,8 +8,6 @@
 
 {% block extrahead %}
   {{ block.super }}
-  {{ tethys.jquery.script_tag|safe }}
-  {{ tethys.bootstrap.script_tag|safe }}
   {% gizmo_dependencies global_js %}
 {% endblock %}
 
