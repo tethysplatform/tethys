@@ -112,6 +112,12 @@ class BasemapImage(PortalBasemap):
     # Files a generated image run uses
     RUN_SUFFIXES = (".partial", ".result.json", ".cancel")
 
+    # The storage name of the COG a run in progress is building.
+    run_file = models.CharField(
+        max_length=255, blank=True, default="",
+    )
+
+    # The generated COG file for the basemap image. (this is the cog that is being served even if a new one is being generated)
     generated_file = models.FileField(
         upload_to=generated_basemap_upload_path, blank=True, null=True
     )
@@ -122,24 +128,41 @@ class BasemapImage(PortalBasemap):
     wkt = models.TextField(blank=True, null=True)
 
     @property
+    def has_cog(self):
+        """True once a run has built a COG to serve. It stays served while a new run builds."""
+        return bool(self.generated_file)
+
+    def _run_base(self):
+        """The path the current run's files are named after: its own COG, or the served one."""
+        from django.core.files.storage import default_storage
+
+        name = self.run_file or self.generated_file.name
+        return default_storage.path(name) if name else None
+
+    @property
     def result_path(self):
-        return (
-            f"{self.generated_file.path}.result.json" if self.generated_file else None
-        )
+        base = self._run_base()
+        return f"{base}.result.json" if base else None
 
     def unique_output_name(self):
         """
         A storage name for a new generation run's COG that no earlier run's files use.
 
-        Like unique_capture_output_name: a cancelled run never creates its COG, so
-        get_available_name alone would hand its leftover cancel flag to the next run.
+        A cancelled run never creates its COG, so get_available_name alone would hand 
+        its leftover cancel flag to the next run.
         """
         from django.core.files.storage import default_storage
 
         stem = generated_basemap_upload_path(self, "cog")
 
-        current = re.search(r"_run_(\d+)\.tif$", self.generated_file.name or "")
-        run = int(current.group(1)) + 1 if current else 1
+        # Start after the highest run number either file already uses
+        latest = 0
+        for name in (self.run_file, self.generated_file.name or ""):
+            found = re.search(r"_run_(\d+)\.tif$", name or "")
+            if found:
+                latest = max(latest, int(found.group(1)))
+
+        run = latest + 1
         while True:
             output_name = f"{stem}_run_{run}.tif"
             if not any(
@@ -163,7 +186,7 @@ class BasemapImage(PortalBasemap):
                 raise ValueError(f"Unexpected tile URL shape: {url}")
             return url[: -len(suffix)] + "/{z}/{x}/{y}"
 
-        if self.status != self.StatusChoices.READY:
+        if not self.has_cog:
             raise ValueError(f'The "{self.name}" image is not ready.')
 
         options = {
@@ -189,6 +212,7 @@ class BasemapImage(PortalBasemap):
 
     def start_generation(self, user, dask_scheduler=None):
         """Build the mosaic COG from this basemap's images."""
+        from django.core.files.storage import default_storage
         from .jobs import run_basemap_task
         from .tasks import build_cog
 
@@ -210,14 +234,13 @@ class BasemapImage(PortalBasemap):
             ]
             if not sources:
                 raise ValueError(f'Add at least one image to "{self.name}".')
-
-            self._remove_old_cogs()
-            self.generated_file.name = self.unique_output_name()
+            output_name = self.unique_output_name()
+            self.run_file = output_name
             self.status = self.StatusChoices.PROCESSING
             self.error_message = ""
             self.job = None
             self.save(
-                update_fields=["generated_file", "status", "error_message", "job", "updated_at"]
+                update_fields=["run_file", "status", "error_message", "job", "updated_at"]
             )
 
         try:
@@ -225,7 +248,7 @@ class BasemapImage(PortalBasemap):
                 build_cog,
                 self.pk,
                 sources,
-                self.generated_file.path,
+                default_storage.path(output_name),
                 name=f"Generate basemap image {self.pk}",
                 user=user,
                 result_path=self.result_path,
@@ -250,6 +273,7 @@ class BasemapImage(PortalBasemap):
         """
         if not result.get("ok"):
             fields = {
+                "run_file": "",
                 "status": self.StatusChoices.FAILED,
                 "error_message": result.get("error", "Unknown error"),
             }
@@ -262,6 +286,7 @@ class BasemapImage(PortalBasemap):
                 "max_y": max_y,
                 "srs": result["srs"],
                 "wkt": result["wkt"],
+                "run_file": "",
                 "generated_file": os.path.relpath(
                     result["output_path"], settings.MEDIA_ROOT
                 ),
@@ -278,14 +303,15 @@ class BasemapImage(PortalBasemap):
                     BasemapImageSource.objects.filter(
                         pk=source_id, basemap=self, georeference_epsg__isnull=True
                     ).update(georeference_epsg=epsg)
+            new_cog = result["output_path"]
+            transaction.on_commit(lambda: self._remove_old_cogs(keep=new_cog))
         self.refresh_from_db()
 
-    def _remove_old_cogs(self):
-        """
-        Delete this basemap's finished COGs
-        """
+    def _remove_old_cogs(self, keep):
+        """Delete this basemap's cog's except the one now being served."""
         folder = Path(settings.MEDIA_ROOT) / generated_basemap_upload_path(self, "")
-        remove_files(*(str(old) for old in folder.glob("*_run_*.tif")))
+        keep = Path(keep).resolve()
+        remove_files(*(str(old) for old in folder.glob("*_run_*.tif") if old.resolve() != keep))
 
     def _stop_run(self):
         from .jobs import cancel_dask_task
@@ -325,12 +351,15 @@ class BasemapImage(PortalBasemap):
         Remove this image's COG and run files. Each source removes its own upload
         when it is deleted (see BasemapImageSource.delete_files).
         """
+        from django.core.files.storage import default_storage
+        
         processing = self.status == self.StatusChoices.PROCESSING
         if processing and self.job_id:
             self._stop_run()
         paths = []
-        if self.generated_file:
-            cog = self.generated_file.path
+        names = {self.generated_file.name if self.generated_file else "", self.run_file}
+        for name in filter(None, names):
+            cog = default_storage.path(name)
             paths += [cog, cog + ".partial", cog + ".result.json"]
             if not processing:
                 paths.append(cog + ".cancel")  # a running task removes its own flag
@@ -345,7 +374,8 @@ class BasemapImage(PortalBasemap):
         The flag file that tells this run's build_cog to stop. Each run gets its own
         COG name (see unique_image_output_name), so a new run never sees an old run's flag.
         """
-        return f"{self.generated_file.path}.cancel" if self.generated_file else None
+        base = self._run_base()
+        return f"{base}.cancel" if base else None
 
     def get_largest_source_pixel_amount(self):
         """Pixel count of the biggest source image (header only, nothing is read)."""

@@ -19,7 +19,7 @@ def get_app_basemaps(app):
     Returns:
         list<dict>: Basemap definitions to add to a MapView's basemap list.
     """
-    from tethys_basemaps.models import BasemapCapture, BasemapImage
+    from tethys_basemaps.models import BasemapCapture
 
     if app is None:
         return []
@@ -44,6 +44,6 @@ def get_app_basemaps(app):
             capture is not None and capture.status == BasemapCapture.StatusChoices.READY
         ):
             basemaps.append(capture.as_basemap())
-        elif image is not None and image.status == BasemapImage.StatusChoices.READY:
+        elif image is not None and image.has_cog:
             basemaps.append(image.as_basemap())
     return basemaps

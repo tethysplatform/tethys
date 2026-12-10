@@ -245,7 +245,7 @@ class BasemapImageAdmin(admin.ModelAdmin):
             if None not in (image.min_x, image.min_y, image.max_x, image.max_y):
                 # The finished mosaic's extent, in EPSG:3857
                 overlay["bounds"] = [image.min_x, image.min_y, image.max_x, image.max_y]
-            if image.status == BasemapImage.StatusChoices.READY:
+            if image.has_cog:
                 # Shows images that browsers can't display (ex: GeoTIFF) and the white fill background
                 overlay["tile_url"] = str(image.as_basemap()["XYZ"]["url"])
 

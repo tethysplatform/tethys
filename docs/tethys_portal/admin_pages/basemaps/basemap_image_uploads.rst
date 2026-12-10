@@ -65,6 +65,9 @@ Adding, replacing, reordering, moving, or deleting images processes the basemap 
 when you save. A basemap image must always have
 at least one image.
 
+While a basemap image is processed again, apps keep showing its previous version until the
+new one is ready. If processing fails or is cancelled, the previous version stays in use.
+
 Status
 ======
 The following table details each possible status of a basemap image:
@@ -82,7 +85,7 @@ The following table details each possible status of a basemap image:
        ``Cancel processing`` on the image's page. Processing without a Dask scheduler that
        stops partway is marked **Failed** after a time limit (see `Large Images`_).
    * - **Ready**
-     - It can be used. Only ready basemap images can be selected for apps.
+     - It has been processed and can be used. Only basemap images that have been processed at least once can be selected for apps.
    * - **Failed**
      - Processing failed, or the image is too large to process without a Dask scheduler.
        Its page shows the error message.Fix the problem, for example by choosing a Dask scheduler, and save it again to

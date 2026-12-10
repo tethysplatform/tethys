@@ -13,6 +13,7 @@ import warnings
 from django import forms
 from django.conf import settings
 from django.contrib.admin.widgets import FilteredSelectMultiple
+from django.db.models import Q
 
 from tethys_apps.models import TethysApp
 from tethys_basemaps.models import (
@@ -26,8 +27,13 @@ from tethys_compute.models import DaskScheduler
 
 class TethysAppBasemapsForm(forms.ModelForm):
     portal_basemaps = forms.ModelMultipleChoiceField(
-        queryset=PortalBasemap.objects.exclude(
-            basemapimage__status__in=["pending", "processing", "failed", "cancelled"]
+         queryset=PortalBasemap.objects.exclude(
+            # Images with no generated COG yet (has_cog is a property, so filter on its field)
+            Q(basemapimage__isnull=False)
+            & (
+                Q(basemapimage__generated_file__isnull=True)
+                | Q(basemapimage__generated_file="")
+            )
         )
         .exclude(basemapcapture__status__in=["processing", "failed", "cancelled"])
         .order_by("name"),

@@ -164,11 +164,12 @@ def image_tile(request, image_id, z, x, y):
     from large_image.exceptions import TileSourceXYZRangeError
 
     try:
-        image = BasemapImage.objects.get(
-            pk=image_id, status=BasemapImage.StatusChoices.READY
-        )
+        image = BasemapImage.objects.get(pk=image_id)
     except BasemapImage.DoesNotExist:
-        return HttpResponse("Image not found or not ready.", status=404)
+        return HttpResponse("Image was not found or not ready.", status=404)
+
+    if not image.has_cog:
+        return HttpResponse("Image was not found or not ready.", status=404)
 
     if not can_view_basemap(request.user, image):
         return HttpResponse(
