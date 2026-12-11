@@ -508,6 +508,7 @@ class TestTethysAppAdmin(unittest.TestCase):
             "enabled",
             "show_in_apps_library",
             "enable_feedback",
+            "portal_basemaps",
             "manage_app_storage",
             "remove_app",
         )

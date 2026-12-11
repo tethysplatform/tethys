@@ -44,6 +44,7 @@ from tethys_apps.models import (
     PersistentStoreDatabaseSetting,
     ProxyApp,
 )
+from tethys_basemaps.models import PortalBasemap
 from tethys_portal.optional_dependencies import (
     optional_import,
     has_module,
@@ -354,7 +355,29 @@ class UserSocialAuthInline(admin.TabularInline):
     refresh_button.short_description = "Refresh Token"
 
 
+class TethysAppAdminForm(forms.ModelForm):
+    portal_basemaps = forms.ModelMultipleChoiceField(
+        queryset=PortalBasemap.objects.order_by("name"),
+        required=False,
+        widget=FilteredSelectMultiple(
+            verbose_name="Portal Basemaps",
+            is_stacked=False,
+        ),
+    )
+
+    class Meta:
+        model = TethysApp
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        if self.instance.pk:
+            self.fields["portal_basemaps"].initial = self.instance.portal_basemaps.all()
+
+
 class TethysAppAdmin(GuardedModelAdmin):
+    form = TethysAppAdminForm
     obj_perms_manage_template = "tethys_apps/guardian/extend_obj_perms_manage.html"
     readonly_fields = (
         "package",
@@ -373,6 +396,7 @@ class TethysAppAdmin(GuardedModelAdmin):
         "enabled",
         "show_in_apps_library",
         "enable_feedback",
+        "portal_basemaps",
         "manage_app_storage",
         "remove_app",
     )
@@ -389,6 +413,10 @@ class TethysAppAdmin(GuardedModelAdmin):
         SchedulerSettingInline,
         TethysAppQuotasSettingInline,
     ]
+
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        form.instance.portal_basemaps.set(form.cleaned_data["portal_basemaps"])
 
     def has_delete_permission(self, request, obj=None):
         return False

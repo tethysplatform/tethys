@@ -239,6 +239,7 @@ default_installed_apps = [
     "django.contrib.staticfiles",
     "django_bootstrap5",
     "tethys_apps",
+    "tethys_basemaps",
     "tethys_compute",
     "tethys_config",
     "tethys_gizmos",
@@ -712,6 +713,27 @@ for settings_module in ADDITIONAL_SETTINGS_FILES:
 
 # TODO backward compatibility setting. Remove in Tethys 5.0
 USE_OLD_WORKSPACES_API = portal_config_settings.pop("USE_OLD_WORKSPACES_API", True)
+
+BASEMAP_CAPTURE_CONCURRENCY = portal_config_settings.pop(
+    "BASEMAP_CAPTURE_CONCURRENCY", 16
+)
+BASEMAP_CAPTURE_MAX_RATE = portal_config_settings.pop("BASEMAP_CAPTURE_MAX_RATE", 100)
+BASEMAP_CAPTURE_PROXY_MAX_RATE = portal_config_settings.pop(
+    "BASEMAP_CAPTURE_PROXY_MAX_RATE", 10
+)
+BASEMAP_CAPTURE_PROXY_WARN_TILES = portal_config_settings.pop(
+    "BASEMAP_CAPTURE_PROXY_WARN_TILES", 10000
+)
+BASEMAP_CAPTURE_CREDENTIAL_MAX_AGE = portal_config_settings.pop(
+    "BASEMAP_CAPTURE_CREDENTIAL_MAX_AGE", 7 * 24 * 60 * 60  # seconds - 7 days
+)
+BASEMAP_INLINE_MAX_PIXELS = portal_config_settings.pop(
+    "BASEMAP_INLINE_MAX_PIXELS", 100_000_000
+)
+BASEMAP_INLINE_RUN_TIMEOUT = portal_config_settings.pop(
+    "BASEMAP_INLINE_RUN_TIMEOUT", 3600
+)
+BASEMAP_WORKER_SERVER_URL = portal_config_settings.pop("BASEMAP_WORKER_SERVER_URL", "")
 
 # Add any additional specified settings to module
 for setting, value in portal_config_settings.items():

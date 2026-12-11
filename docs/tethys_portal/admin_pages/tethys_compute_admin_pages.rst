@@ -43,6 +43,8 @@ An explanation of the HTCondor Scheduler parameters follows:
 * **Private key path**: The absolute path to the private key that is configured with the scheduler. Either a **Password** or a **Private dey path** must be specified.
 * **Private key pass**: The passphrase for the private key. If there is no passphrase then leave this field blank.
 
+.. _dask-schedulers-label:
+
 Dask Schedulers
 ...............
 

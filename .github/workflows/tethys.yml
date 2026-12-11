@@ -191,7 +191,7 @@ jobs:
         tethys db start
         # pytest-django 4.13 dropped Django 4.2 support.
         # Remove this pin when we drop support for Django 4.2 in Tethys.
-        pip install coveralls reactpy_django pytest "pytest-django<4.13" pytest-cov
+        pip install coveralls reactpy_django pytest "pytest-django<4.13" pytest-cov rasterio large_image_source_rasterio 
     # Checks for any changes on models with missing migrations - Run migrations on Tethys django apps only, 
     # because third-party apps used in Tethys Platform will fail otherwise
     # NOTE: make sure to add any new Tethys Django apps to this list
