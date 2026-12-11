@@ -349,3 +349,28 @@ def test_cloudpickled_task_calls_and_pickles():
     assert task.__name__ == "len"
     assert task([1, 2, 3]) == 3
     assert pickle.loads(pickle.dumps(task))([1]) == 1
+
+
+def test_fail_if_inline_run_died_marks_failed(db, settings):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from tethys_basemaps.models import BasemapImage
+
+    settings.BASEMAP_INLINE_RUN_TIMEOUT = 60
+    image = BasemapImage.objects.create(
+        name="Test Image", status=BasemapImage.StatusChoices.PROCESSING
+    )
+    # A queryset update skips auto_now, so the run looks two minutes old
+    BasemapImage.objects.filter(pk=image.pk).update(
+        updated_at=timezone.now() - timedelta(seconds=120)
+    )
+    image.refresh_from_db()
+
+    jobs._fail_if_inline_run_died(image, "basemap image")
+
+    assert image.status == BasemapImage.StatusChoices.FAILED
+    assert image.error_message.startswith(
+        "The basemap image stopped before it finished"
+    )

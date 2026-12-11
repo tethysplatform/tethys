@@ -950,3 +950,79 @@ def test_basemap_image_source_delete_files_no_file(mock_remove_files, mock_rmdir
 
     mock_remove_files.assert_not_called()
     mock_rmdir.assert_not_called()
+
+
+def test_basemap_image_remove_old_cogs(settings, tmp_path):
+    settings.MEDIA_ROOT = str(tmp_path)
+    image = BasemapImage(name="Test Image")
+    folder = tmp_path / "basemaps/images/generated/Test Image"
+    folder.mkdir(parents=True)
+    for name in ("cog_run_1.tif", "cog_run_2.tif", "notes.txt"):
+        (folder / name).write_bytes(b"")
+
+    image._remove_old_cogs(keep=str(folder / "cog_run_2.tif"))
+
+    assert sorted(p.name for p in folder.iterdir()) == ["cog_run_2.tif", "notes.txt"]
+
+
+def test_basemap_image_largest_source_pixel_amount(db, settings, tmp_path):
+    import numpy as np
+    import rasterio
+
+    settings.MEDIA_ROOT = str(tmp_path)
+    (tmp_path / "original").mkdir()
+    with rasterio.open(
+        tmp_path / "original/small.tif",
+        "w",
+        driver="GTiff",
+        width=20,
+        height=10,
+        count=1,
+        dtype="uint8",
+    ) as dst:
+        dst.write(np.zeros((1, 10, 20), dtype="uint8"))
+    image = BasemapImage.objects.create(name="Test Image")
+    BasemapImageSource.objects.create(basemap=image, source_file="")
+    BasemapImageSource.objects.create(basemap=image, source_file="original/small.tif")
+
+    assert image.get_largest_source_pixel_amount() == 200
+
+
+def test_basemap_capture_uses_proxy():
+    from tethys_services.models import SecureMapService
+
+    proxied = SecureMapService(name="Proxied", use_proxy=True)
+    direct = SecureMapService(name="Direct", use_proxy=False)
+
+    assert BasemapCapture(secure_source=proxied).uses_proxy is True
+    assert BasemapCapture(secure_source=proxied, skip_proxy=True).uses_proxy is False
+    assert BasemapCapture(secure_source=direct).uses_proxy is False
+    assert BasemapCapture().uses_proxy is False
+
+
+def _failed_server_capture():
+    return BasemapCapture(
+        status=BasemapCapture.StatusChoices.FAILED,
+        downloaded_on_server=True,
+        mbtiles_file="captures/test.mbtiles",
+    )
+
+
+def test_basemap_capture_resumable_tiles(settings, tmp_path):
+    settings.MEDIA_ROOT = str(tmp_path)
+    (tmp_path / "captures").mkdir()
+    conn = mbtiles.create_mbtiles(str(tmp_path / "captures/test.mbtiles.partial"))
+    mbtiles.insert_tile(conn, 1, 0, 0, PNG)
+    mbtiles.insert_tile(conn, 1, 0, 1, PNG)
+    conn.commit()
+    conn.close()
+
+    assert _failed_server_capture().resumable_tiles() == 2
+
+
+def test_basemap_capture_resumable_tiles_unreadable_file(settings, tmp_path):
+    settings.MEDIA_ROOT = str(tmp_path)
+    (tmp_path / "captures").mkdir()
+    (tmp_path / "captures/test.mbtiles.partial").write_bytes(b"not a database")
+
+    assert _failed_server_capture().resumable_tiles() == 0

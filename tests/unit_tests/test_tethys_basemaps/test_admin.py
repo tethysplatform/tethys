@@ -320,6 +320,48 @@ def test_admin_basemap_image_upload_generation_error(
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
+@pytest.mark.django_db
+def test_admin_basemap_image_upload_too_large_without_dask(
+    mock_check, admin_client, settings, tmp_path
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+    settings.BASEMAP_INLINE_MAX_PIXELS = 100
+    with (
+        mock.patch.object(BasemapImage, "start_generation") as mock_start,
+        mock.patch.object(
+            BasemapImage, "get_largest_source_pixel_amount", return_value=101
+        ),
+        mock.patch.object(
+            BasemapImageSourceForm,
+            "clean_source_file",
+            lambda form: form.cleaned_data["source_file"],
+        ),
+    ):
+        response = admin_client.post(
+            "/admin/tethys_basemaps/basemapimage/add/",
+            {
+                "name": "Test Image",
+                "dask_scheduler": "",
+                "sources-TOTAL_FORMS": "1",
+                "sources-INITIAL_FORMS": "0",
+                "sources-MIN_NUM_FORMS": "1",
+                "sources-MAX_NUM_FORMS": "1000",
+                "sources-0-source_file": SimpleUploadedFile("test.png", b"image bytes"),
+                "sources-0-order": "0",
+                "sources-0-georeference": "",
+            },
+            follow=True,
+        )
+    assert response.status_code == 200
+    mock_start.assert_not_called()
+    assert b"The image is too large to build without Dask." in response.content
+    image = BasemapImage.objects.get(name="Test Image")
+    assert image.status == BasemapImage.StatusChoices.FAILED
+    assert image.error_message.startswith("This image is too large to build")
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
 @pytest.mark.django_db
 def test_admin_basemap_capture_list(admin_client):
     BasemapCapture.objects.create(name="Test Capture", min_zoom=0, max_zoom=5)
@@ -626,3 +668,60 @@ def test_images_changes_no_changes():
     )
 
     assert image_admin._images_changes([formset]) is False
+
+
+def test_get_capture_basemaps_secure_source():
+    capture_admin = BasemapCaptureAdmin(BasemapCapture, admin.site)
+    service = mock.MagicMock()
+    service.name = "Secure Service"  # can't pass name= to MagicMock
+    service._generate_request.return_value = "https://secure.example.com/wms"
+    capture = mock.MagicMock(source=None, secure_source=service)
+    capture.restart_problem.return_value = None
+
+    result = capture_admin._get_capture_basemaps(
+        capture, BasemapCapture.StatusChoices.FAILED
+    )
+
+    assert result == [
+        {
+            "WMS": {
+                "control_label": "Secure Service",
+                "url": "https://secure.example.com/wms",
+            }
+        }
+    ]
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@pytest.mark.django_db
+def test_admin_basemap_capture_change_missing(admin_client):
+    response = admin_client.get("/admin/tethys_basemaps/basemapcapture/999999/change/")
+
+    # Django's admin redirects to the admin index when the object doesn't exist
+    assert response.status_code == 302
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@pytest.mark.django_db
+def test_admin_basemap_capture_change_cannot_restart(admin_client):
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        status=BasemapCapture.StatusChoices.FAILED,
+        downloaded_on_server=True,
+        min_zoom=0,
+        max_zoom=5,
+    )
+    with mock.patch.object(
+        BasemapCapture,
+        "refresh_status",
+        return_value=BasemapCapture.StatusChoices.FAILED,
+    ):
+        response = admin_client.get(
+            f"/admin/tethys_basemaps/basemapcapture/{capture.id}/change/"
+        )
+
+    assert response.status_code == 200
+    assert response.context["capture_urls"]["restart"] is None
+    assert response.context["capture_view"]["restart_problem"] == (
+        "The basemap this capture was downloaded from no longer exists."
+    )

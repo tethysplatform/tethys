@@ -56,6 +56,29 @@ class TestMapView(unittest.TestCase):
         self.assertIn(".css", gizmo_map_view.MapView.get_gizmo_css()[0])
         mock_deprecation.assert_called_once()
 
+    @mock.patch("tethys_gizmos.gizmo_options.map_view.deprecation_warning")
+    def test_MapView_with_dict_basemap(self, mock_deprecation):
+        height = "500px"
+        width = "90%"
+        basemap = {"XYZ": {"url": "https://maps.wikimedia.org/osm-intl/{z}/{x}/{y}.png"}}
+        controls = ["ZoomSlider", "Rotate", "FullScreen", "ScaleLine"]
+
+        result = gizmo_map_view.MapView(
+            height=height, width=width, basemap=basemap, controls=controls
+        )
+
+        # Check Result
+        self.assertIn(height, result["height"])
+        self.assertIn(width, result["width"])
+        self.assertListEqual([basemap], result["basemap"])
+        self.assertEqual(controls, result["controls"])
+
+        self.assertIn(".js", gizmo_map_view.MapView.get_vendor_js()[0])
+        self.assertIn(".js", gizmo_map_view.MapView.get_gizmo_js()[0])
+        self.assertIn(".css", gizmo_map_view.MapView.get_vendor_css()[0])
+        self.assertIn(".css", gizmo_map_view.MapView.get_gizmo_css()[0])
+        mock_deprecation.assert_called_once()
+
     def test_MVView(self):
         projection = "EPSG:4326"
         center = [-100, 40]
@@ -444,14 +467,14 @@ class TestMapView(unittest.TestCase):
     @mock.patch("tethys_gizmos.gizmo_options.map_view.get_app_basemaps")
     def test_get_render_options_with_basemap(self, mock_gab, mock_gaa):
         mock_gab.return_value = ["basemap1"]
-        # MapView has no basemaps
+        # MapView has no basemaps of its own: OpenStreetMap default plus portal basemaps
         mock_request1 = mock.MagicMock()
         mock_app1 = mock.MagicMock()
         mock_gaa.return_value = mock_app1
         test_map_view = gizmo_map_view.MapView(basemap=[])
         result = test_map_view.get_render_options(mock_request1)
         self.assertIsNot(result, test_map_view)
-        self.assertEqual(result["basemap"], ["basemap1"])
+        self.assertEqual(result["basemap"], ["OpenStreetMap", "basemap1"])
         mock_gaa.assert_called_with(mock_request1)
         mock_gab.assert_called_with(mock_app1)
 

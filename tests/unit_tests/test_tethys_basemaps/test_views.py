@@ -167,6 +167,14 @@ def test_capture_layer_proxied_secure_source(mock_templates, mock_token, setting
     }
 
 
+@mock.patch("tethys_basemaps.views.reverse", return_value="/basemaps/proxy/")
+def test_capture_layer_proxied_unexpected_url(mock_reverse):
+    capture = mock.MagicMock(uses_proxy=True)
+
+    with pytest.raises(ValueError, match="Unexpected capture proxy URL shape"):
+        views._capture_layer(mock.MagicMock(), capture, mock.MagicMock(), 10)
+
+
 @mock.patch("tethys_basemaps.views._capture_token", return_value="signed-token")
 @mock.patch("tethys_basemaps.views.source_tile_templates")
 def test_capture_layer_direct_secure_source(mock_templates, mock_token, settings):
@@ -368,6 +376,27 @@ def test_image_tile_not_found(mock_images):
     response = views.image_tile(mock.MagicMock(), 1, 0, 0, 0)
 
     assert response.status_code == 404
+
+
+@mock.patch("tethys_basemaps.views._get_tile_source")
+@mock.patch("tethys_basemaps.views.BasemapImage.objects")
+def test_image_tile_no_cog(mock_images, mock_get_tile_source):
+    mock_images.get.return_value.has_cog = False
+
+    response = views.image_tile(mock.MagicMock(), 1, 0, 0, 0)
+
+    assert response.status_code == 404
+    mock_get_tile_source.assert_not_called()
+
+
+@mock.patch("tethys_basemaps.views._get_tile_source")
+@mock.patch("tethys_basemaps.views.can_view_basemap", return_value=False)
+@mock.patch("tethys_basemaps.views.BasemapImage.objects")
+def test_image_tile_not_allowed(mock_images, mock_can_view, mock_get_tile_source):
+    response = views.image_tile(mock.MagicMock(), 1, 0, 0, 0)
+
+    assert response.status_code == 403
+    mock_get_tile_source.assert_not_called()
 
 
 @mock.patch("tethys_basemaps.views._get_tile_source")
@@ -1487,6 +1516,15 @@ def test_capture_tile_not_found(mock_captures):
     response = views.capture_tile(mock.MagicMock(), 1, 0, 0, 0)
 
     assert response.status_code == 404
+
+
+@mock.patch("tethys_basemaps.views.can_view_basemap", return_value=False)
+@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
+def test_capture_tile_not_allowed(mock_captures, mock_can_view):
+    response = views.capture_tile(mock.MagicMock(), 1, 0, 0, 0)
+
+    assert response.status_code == 403
+    mock_captures.get.return_value.get_tile.assert_not_called()
 
 
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
