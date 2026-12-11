@@ -328,11 +328,14 @@ def test_cancel_dask_task_error(mock_open, mock_future, mock_log):
     mock_log.exception.assert_called_once()
     mock_client.close.assert_called_once()
 
+
 def test_open_client_reloads_the_scheduler():
     mock_job = mock.MagicMock(scheduler_id=7)
     scheduler_cls = mock.MagicMock()
     mock_job.scheduler = mock.MagicMock(spec=[])  # no .client of its own
-    with mock.patch("tethys_basemaps.jobs.type", create=True, return_value=scheduler_cls):
+    with mock.patch(
+        "tethys_basemaps.jobs.type", create=True, return_value=scheduler_cls
+    ):
         client = jobs._open_client(mock_job)
 
     scheduler_cls.objects.get.assert_called_once_with(pk=7)

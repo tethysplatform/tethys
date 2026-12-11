@@ -34,7 +34,9 @@ def test_get_app_basemaps_with_app(basemap_app):
         status=BasemapCapture.StatusChoices.READY,
     )
     basemap_image = BasemapImage.objects.create(
-        name="Test Basemap Image", status=BasemapImage.StatusChoices.READY, generated_file="test/path/generated.tif"
+        name="Test Basemap Image",
+        status=BasemapImage.StatusChoices.READY,
+        generated_file="test/path/generated.tif",
     )
     basemap_capture_processing = BasemapCapture.objects.create(
         name="Test Basemap Capture (processing)",

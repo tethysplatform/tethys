@@ -140,7 +140,10 @@ def test_basemap_image_as_basemap(mock_reverse):
 @mock.patch("django.urls.reverse", return_value="/unexpected/")
 def test_basemap_image_as_basemap_unexpected_url(mock_reverse):
     image = BasemapImage(
-        pk=1, name="Test Image", status=BasemapImage.StatusChoices.READY, generated_file="test/path/generated.tif"
+        pk=1,
+        name="Test Image",
+        status=BasemapImage.StatusChoices.READY,
+        generated_file="test/path/generated.tif",
     )
 
     result = image.as_basemap()
@@ -194,7 +197,9 @@ def test_basemap_image_start_generation(
     mock_unique_output_name, mock_run, db, settings, tmp_path
 ):
     settings.MEDIA_ROOT = str(tmp_path)
-    image = BasemapImage.objects.create(name="Test Image", generated_file="generated/cog_run_1.tif")
+    image = BasemapImage.objects.create(
+        name="Test Image", generated_file="generated/cog_run_1.tif"
+    )
     source = BasemapImageSource.objects.create(
         basemap=image,
         source_file="original/test.png",
@@ -230,7 +235,9 @@ def test_basemap_image_start_generation(
 
 def test_basemap_image_start_generation_already_processing(db):
     image = BasemapImage.objects.create(
-        name="Test Image", status=BasemapImage.StatusChoices.PROCESSING, generated_file="test/path/generated.tif"
+        name="Test Image",
+        status=BasemapImage.StatusChoices.PROCESSING,
+        generated_file="test/path/generated.tif",
     )
 
     with pytest.raises(ValueError, match="is already processing"):
@@ -247,7 +254,9 @@ def test_basemap_image_start_generation_error(
     mock_unique_output_name, mock_run, db, settings, tmp_path
 ):
     settings.MEDIA_ROOT = str(tmp_path)
-    image = BasemapImage.objects.create(name="Test Image", generated_file="test/path/generated.tif")
+    image = BasemapImage.objects.create(
+        name="Test Image", generated_file="test/path/generated.tif"
+    )
     BasemapImageSource.objects.create(basemap=image, source_file="original/test.png")
 
     with pytest.raises(Exception, match="Test error"):
@@ -260,7 +269,9 @@ def test_basemap_image_start_generation_error(
 
 def test_basemap_image_start_generation_no_sources(db, settings, tmp_path):
     settings.MEDIA_ROOT = str(tmp_path)
-    image = BasemapImage.objects.create(name="Test Image", generated_file="test/path/generated.tif")
+    image = BasemapImage.objects.create(
+        name="Test Image", generated_file="test/path/generated.tif"
+    )
 
     with pytest.raises(ValueError, match='Add at least one image to "Test Image".'):
         image.start_generation(mock.MagicMock())
@@ -350,7 +361,9 @@ def test_basemap_image_apply_generation_result_failed(db):
 
 def test_basemap_image_apply_generation_result_not_processing(db):
     image = BasemapImage.objects.create(
-        name="Test Image", status=BasemapImage.StatusChoices.CANCELLED, generated_file="test/path/generated.tif"
+        name="Test Image",
+        status=BasemapImage.StatusChoices.CANCELLED,
+        generated_file="test/path/generated.tif",
     )
 
     image.apply_generation_result({"ok": False, "error": "Test error"})
@@ -429,7 +442,9 @@ def test_basemap_image_cancel_no_user(mock_stop_run, db):
 @mock.patch.object(BasemapImage, "_stop_run")
 def test_basemap_image_cancel_finished_just_now(mock_stop_run, db):
     image = BasemapImage.objects.create(
-        name="Test Image", status=BasemapImage.StatusChoices.READY, generated_file="test/path/generated.tif"
+        name="Test Image",
+        status=BasemapImage.StatusChoices.READY,
+        generated_file="test/path/generated.tif",
     )
 
     with mock.patch.object(BasemapImage, "refresh_status", return_value="processing"):
@@ -695,7 +710,10 @@ def test_basemap_capture_cancel_with_job(mock_cancel_dask_task, db, settings, tm
 
 def test_basemap_capture_restart_problem_not_cancelled():
     capture = BasemapCapture(status=BasemapCapture.StatusChoices.READY)
-    assert capture.restart_problem() == "Only a cancelled or failed capture can be restarted."
+    assert (
+        capture.restart_problem()
+        == "Only a cancelled or failed capture can be restarted."
+    )
 
 
 def test_basemap_capture_restart_problem_browser_capture():
@@ -704,7 +722,7 @@ def test_basemap_capture_restart_problem_browser_capture():
     )
 
     assert capture.restart_problem().startswith(
-    "Only captures downloaded on the server can be restarted."
+        "Only captures downloaded on the server can be restarted."
     )
 
 
@@ -728,6 +746,7 @@ def test_basemap_capture_restart_problem_none():
 
     assert capture.restart_problem() is None
 
+
 def test_basemap_capture_restart_problem_no_scheduler():
     capture = BasemapCapture(
         status=BasemapCapture.StatusChoices.CANCELLED,
@@ -739,6 +758,7 @@ def test_basemap_capture_restart_problem_no_scheduler():
         capture.restart_problem()
         == "The Dask scheduler this capture ran on no longer exists."
     )
+
 
 def test_basemap_capture_as_basemap_not_ready():
     capture = BasemapCapture(

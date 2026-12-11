@@ -37,7 +37,11 @@ def test_tethys_app_basemaps_form_choices(db):
         max_zoom=1,
         status=BasemapCapture.StatusChoices.READY,
     )
-    BasemapImage.objects.create(name="C Image", status=BasemapImage.StatusChoices.READY, generated_file="test/path/generated_file.tif")
+    BasemapImage.objects.create(
+        name="C Image",
+        status=BasemapImage.StatusChoices.READY,
+        generated_file="test/path/generated_file.tif",
+    )
     BasemapCapture.objects.create(
         name="D Capture Processing",
         min_zoom=0,

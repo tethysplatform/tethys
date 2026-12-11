@@ -168,10 +168,9 @@ def test_admin_basemap_image_change_browser_image(mock_check, admin_client):
 @pytest.mark.django_db
 def test_admin_basemap_image_change_geotiff_ready(mock_check, admin_client):
     image = BasemapImage.objects.create(
-        name="Test Image", 
+        name="Test Image",
         status=BasemapImage.StatusChoices.READY,
         generated_file="test/path/test_generated.tif",
-
     )
     BasemapImageSource.objects.create(
         basemap=image, source_file="basemaps/images/original/test/test.tif"
@@ -410,12 +409,14 @@ def test_basemap_capture_admin_get_fields_add():
         "skip_proxy",
     ]
 
+
 def test_basemap_capture_admin_get_fields_proxied_service():
     capture_admin = BasemapCaptureAdmin(BasemapCapture, admin.site)
     capture = BasemapCapture(name="Test Capture")
     capture.secure_source = SecureMapService(name="Secure Service", use_proxy=True)
 
     assert capture_admin.get_fields(None, capture)[-1] == "skip_proxy"
+
 
 def test_basemap_capture_admin_get_fields_change():
     capture_admin = BasemapCaptureAdmin(BasemapCapture, admin.site)
@@ -558,7 +559,10 @@ def test_admin_basemap_capture_edit_restart(mock_restart_problem, admin_client):
         status=BasemapCapture.StatusChoices.CANCELLED,
         min_zoom=4,
         max_zoom=7,
-        min_x=0, min_y=0, max_x=100000, max_y=100000,
+        min_x=0,
+        min_y=0,
+        max_x=100000,
+        max_y=100000,
     )
     response = admin_client.get(
         f"/admin/tethys_basemaps/basemapcapture/{capture.id}/change/"
