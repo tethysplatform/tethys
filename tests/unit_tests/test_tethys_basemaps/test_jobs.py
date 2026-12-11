@@ -31,6 +31,7 @@ def test_run_basemap_task_inline():
 @mock.patch("cloudpickle.register_pickle_by_value")
 def test_run_basemap_task_dask(mock_register, mock_dask_job):
     mock_func = mock.MagicMock()
+    mock_func.__name__ = "fake_task"
     mock_handler = mock.MagicMock()
     mock_scheduler = mock.MagicMock()
     mock_user = mock.MagicMock()
@@ -49,7 +50,8 @@ def test_run_basemap_task_dask(mock_register, mock_dask_job):
         cancel_path="/data/test.cancel",
     )
 
-    mock_register.assert_called_once()
+    # tasks and mbtiles_utilities are both sent to the workers by value
+    assert mock_register.call_count == 2
     mock_dask_job.assert_called_once_with(
         name="Test Task",
         user=mock_user,
@@ -58,14 +60,16 @@ def test_run_basemap_task_dask(mock_register, mock_dask_job):
         forget=True,
     )
     mock_job.save.assert_called_once()
-    mock_job.client.submit.assert_called_once_with(
-        mock_func,
-        1,
-        2,
-        result_path="/data/test.result.json",
-        pure=False,
-        cancel_path="/data/test.cancel",
-    )
+    submitted = mock_job.client.submit.call_args
+    task = submitted.args[0]
+    assert isinstance(task, jobs.CloudpickledTask)
+    assert task.func is mock_func and task.__name__ == "fake_task"
+    assert submitted.args[1:] == (1, 2)
+    assert submitted.kwargs == {
+        "result_path": "/data/test.result.json",
+        "pure": False,
+        "cancel_path": "/data/test.cancel",
+    }
     mock_job.execute.assert_called_once_with(mock_job.client.submit.return_value)
     mock_func.assert_not_called()
     mock_handler.assert_not_called()
@@ -76,10 +80,12 @@ def test_run_basemap_task_dask(mock_register, mock_dask_job):
 @mock.patch("cloudpickle.register_pickle_by_value")
 def test_run_basemap_task_dask_error(mock_register, mock_dask_job):
     mock_dask_job.return_value._status = "ERR"
+    mock_func = mock.MagicMock()
+    mock_func.__name__ = "fake_task"
 
     with pytest.raises(RuntimeError, match='Could not submit "Test Task"'):
         jobs.run_basemap_task(
-            mock.MagicMock(),
+            mock_func,
             name="Test Task",
             user=None,
             result_path="/data/test.result.json",
@@ -122,21 +128,23 @@ def test_dask_task_state_no_scheduler():
 
 
 @mock.patch("tethys_basemaps.jobs.log")
-def test_dask_task_state_no_connection(mock_log):
+@mock.patch("tethys_basemaps.jobs._open_client", side_effect=Exception("down"))
+def test_dask_task_state_no_connection(mock_open, mock_log):
     mock_job = mock.MagicMock(key="test-key")
-    type(mock_job.scheduler).client = mock.PropertyMock(side_effect=Exception("down"))
 
     assert jobs._dask_task_state(mock_job) == ("unknown", None)
     mock_log.exception.assert_called_once()
 
 
-def test_dask_task_state():
+@mock.patch("tethys_basemaps.jobs._open_client")
+def test_dask_task_state(mock_open):
     mock_job = mock.MagicMock(key="test-key")
-    mock_client = mock_job.scheduler.client
+    mock_client = mock_open.return_value
     mock_client.run_on_scheduler.return_value = ["erred", "Test error"]
 
     result = jobs._dask_task_state(mock_job)
 
+    mock_open.assert_called_once_with(mock_job)
     mock_client.run_on_scheduler.assert_called_once_with(
         dask_task_state, key="test-key"
     )
@@ -145,9 +153,10 @@ def test_dask_task_state():
 
 
 @mock.patch("tethys_basemaps.jobs.log")
-def test_dask_task_state_run_error(mock_log):
+@mock.patch("tethys_basemaps.jobs._open_client")
+def test_dask_task_state_run_error(mock_open, mock_log):
     mock_job = mock.MagicMock(key="test-key")
-    mock_client = mock_job.scheduler.client
+    mock_client = mock_open.return_value
     mock_client.run_on_scheduler.side_effect = Exception("Test error")
 
     assert jobs._dask_task_state(mock_job) == ("unknown", None)
@@ -284,9 +293,9 @@ def test_cancel_dask_task_no_scheduler():
 
 
 @mock.patch("tethys_basemaps.jobs.log")
-def test_cancel_dask_task_no_connection(mock_log):
+@mock.patch("tethys_basemaps.jobs._open_client", side_effect=Exception("down"))
+def test_cancel_dask_task_no_connection(mock_open, mock_log):
     mock_job = mock.MagicMock(key="test-key")
-    type(mock_job.scheduler).client = mock.PropertyMock(side_effect=Exception("down"))
 
     jobs.cancel_dask_task(mock_job)
 
@@ -294,9 +303,10 @@ def test_cancel_dask_task_no_connection(mock_log):
 
 
 @mock.patch("dask.distributed.Future")
-def test_cancel_dask_task(mock_future):
+@mock.patch("tethys_basemaps.jobs._open_client")
+def test_cancel_dask_task(mock_open, mock_future):
     mock_job = mock.MagicMock(key="test-key")
-    mock_client = mock_job.scheduler.client
+    mock_client = mock_open.return_value
 
     jobs.cancel_dask_task(mock_job)
 
@@ -307,12 +317,32 @@ def test_cancel_dask_task(mock_future):
 
 @mock.patch("tethys_basemaps.jobs.log")
 @mock.patch("dask.distributed.Future")
-def test_cancel_dask_task_error(mock_future, mock_log):
+@mock.patch("tethys_basemaps.jobs._open_client")
+def test_cancel_dask_task_error(mock_open, mock_future, mock_log):
     mock_job = mock.MagicMock(key="test-key")
-    mock_client = mock_job.scheduler.client
+    mock_client = mock_open.return_value
     mock_client.cancel.side_effect = Exception("Test error")
 
     jobs.cancel_dask_task(mock_job)
 
     mock_log.exception.assert_called_once()
     mock_client.close.assert_called_once()
+
+def test_open_client_reloads_the_scheduler():
+    mock_job = mock.MagicMock(scheduler_id=7)
+    scheduler_cls = mock.MagicMock()
+    mock_job.scheduler = mock.MagicMock(spec=[])  # no .client of its own
+    with mock.patch("tethys_basemaps.jobs.type", create=True, return_value=scheduler_cls):
+        client = jobs._open_client(mock_job)
+
+    scheduler_cls.objects.get.assert_called_once_with(pk=7)
+    assert client is scheduler_cls.objects.get.return_value.client
+
+
+def test_cloudpickled_task_calls_and_pickles():
+    import pickle
+
+    task = jobs.CloudpickledTask(len)
+    assert task.__name__ == "len"
+    assert task([1, 2, 3]) == 3
+    assert pickle.loads(pickle.dumps(task))([1]) == 1

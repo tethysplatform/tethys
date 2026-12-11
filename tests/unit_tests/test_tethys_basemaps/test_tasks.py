@@ -262,6 +262,78 @@ def test_make_reader_unknown():
         tasks._make_reader({"basemap_type": "wms"}, 30)
 
 
+def test_make_reader_with_credentials():
+    layer = {
+        "basemap_type": "xyz",
+        "credentials": {"url": "https://tethys/creds/", "token": "capture-token"},
+        "cancel_on_gone": True,
+    }
+    with mock.patch.object(
+        tasks._CredentialHandler,
+        "fetch",
+        return_value=(["https://example.com/{z}/{x}/{y}.png"], {}),
+    ):
+        reader = tasks._make_reader(layer, 30)
+
+    assert isinstance(reader._credential_handler, tasks._CredentialHandler)
+    assert reader._credential_handler.url == "https://tethys/creds/"
+    assert reader._credential_handler.token == "capture-token"
+    assert reader.cancel_on_gone is True
+
+
+@mock.patch("requests.post")
+def test_credential_handler_fetch(mock_post):
+    mock_post.return_value = mock.MagicMock(status_code=200)
+    mock_post.return_value.json.return_value = {
+        "urls": ["https://example.com/{z}/{x}/{y}.png"],
+        "headers": {"Authorization": "Bearer token"},
+    }
+    handler = tasks._CredentialHandler("https://tethys/creds/", "capture-token", 30)
+
+    urls, headers = handler.fetch()
+
+    mock_post.assert_called_once_with(
+        "https://tethys/creds/",
+        headers={"Authorization": "Bearer capture-token"},
+        timeout=30,
+        allow_redirects=False,
+    )
+    assert urls == ["https://example.com/{z}/{x}/{y}.png"]
+    assert headers == {"Authorization": "Bearer token"}
+
+
+@mock.patch("requests.post", return_value=mock.MagicMock(status_code=410))
+def test_credential_handler_fetch_run_over(mock_post):
+    handler = tasks._CredentialHandler("https://tethys/creds/", "capture-token", 30)
+
+    with pytest.raises(tasks.BasemapTaskCancelled):
+        handler.fetch()
+
+
+@mock.patch("requests.post")
+def test_credential_handler_fetch_refused(mock_post):
+    mock_post.return_value = mock.MagicMock(status_code=403, text="No permission")
+    handler = tasks._CredentialHandler("https://tethys/creds/", "capture-token", 30)
+
+    with pytest.raises(RuntimeError, match=r"HTTP 403\): No permission"):
+        handler.fetch()
+
+
+@mock.patch("requests.post", side_effect=requests.ConnectionError())
+def test_credential_handler_fetch_unreachable(mock_post):
+    handler = tasks._CredentialHandler(
+        "https://tethys/creds/?x=secret", "capture-token", 30
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        handler.fetch()
+
+    message = str(error.value)
+    assert "https://tethys/creds/" in message and "secret" not in message
+    assert "BASEMAP_WORKER_SERVER_URL" in message
+    assert "capture-token" not in message
+
+
 def test_xyz_reader_init():
     reader = tasks._XYZReader(
         ["https://example.com/{z}/{x}/{y}.png"],
@@ -274,35 +346,32 @@ def test_xyz_reader_init():
     assert reader._min_interval == 0
 
 
-def test_xyz_reader_tile_url():
-    reader = tasks._XYZReader(["https://example.com/{z}/{x}/{y}.png"], 30)
-
-    assert reader._tile_url(2, 1, 3) == "https://example.com/2/1/3.png"
-
-
-def test_xyz_reader_tile_url_flipped_y():
-    reader = tasks._XYZReader(["https://example.com/{z}/{x}/{-y}.png"], 30)
-
-    assert reader._tile_url(2, 1, 0) == "https://example.com/2/1/3.png"
-
-
-def test_xyz_reader_tile_url_subdomains():
-    reader = tasks._XYZReader(
-        [
-            "https://a.example.com/{z}/{x}/{y}.png",
-            "https://b.example.com/{z}/{x}/{y}.png",
-        ],
-        30,
+def test_fill_tile_url():
+    assert (
+        tasks.fill_tile_url(["https://example.com/{z}/{x}/{y}.png"], 2, 1, 3)
+        == "https://example.com/2/1/3.png"
     )
 
-    assert reader._tile_url(1, 0, 0) == "https://a.example.com/1/0/0.png"
-    assert reader._tile_url(1, 1, 0) == "https://b.example.com/1/1/0.png"
+
+def test_fill_tile_url_flipped_y():
+    assert (
+        tasks.fill_tile_url(["https://example.com/{z}/{x}/{-y}.png"], 2, 1, 0)
+        == "https://example.com/2/1/3.png"
+    )
 
 
-def test_xyz_reader_tile_url_bbox():
-    reader = tasks._XYZReader(["https://example.com/wms?BBOX={bbox}"], 30)
+def test_fill_tile_url_subdomains():
+    templates = [
+        "https://a.example.com/{z}/{x}/{y}.png",
+        "https://b.example.com/{z}/{x}/{y}.png",
+    ]
 
-    result = reader._tile_url(0, 0, 0)
+    assert tasks.fill_tile_url(templates, 1, 0, 0) == "https://a.example.com/1/0/0.png"
+    assert tasks.fill_tile_url(templates, 1, 1, 0) == "https://b.example.com/1/1/0.png"
+
+
+def test_fill_tile_url_bbox():
+    result = tasks.fill_tile_url(["https://example.com/wms?BBOX={bbox}"], 0, 0, 0)
 
     assert result == (
         f"https://example.com/wms?BBOX={-HALF_WORLD},{-HALF_WORLD},{HALF_WORLD},{HALF_WORLD}"
@@ -318,7 +387,7 @@ def test_xyz_reader_call():
     result = reader(2, 1, 3)
 
     mock_session.get.assert_called_once_with(
-        "https://example.com/2/1/3.png", timeout=30, allow_redirects=False
+        "https://example.com/2/1/3.png", headers={}, timeout=30, allow_redirects=False
     )
     assert result == PNG
 
@@ -409,6 +478,120 @@ def test_xyz_reader_call_connection_error_on_last_attempt():
     )
 
 
+def test_xyz_reader_call_sends_headers():
+    reader = tasks._XYZReader(
+        ["https://example.com/{z}/{x}/{y}.png"],
+        30,
+        headers={"Authorization": "Bearer token"},
+    )
+    mock_session = mock.MagicMock()
+    mock_session.get.return_value = mock.MagicMock(status_code=200, content=PNG)
+    reader._session = mock.MagicMock(return_value=mock_session)
+
+    reader(0, 0, 0)
+
+    assert mock_session.get.call_args.kwargs["headers"] == {
+        "Authorization": "Bearer token"
+    }
+
+
+def test_xyz_reader_no_urls():
+    with pytest.raises(ValueError, match="The layer has no tile URLs."):
+        tasks._XYZReader([], 30)
+
+
+def test_xyz_reader_call_gone_cancels():
+    reader = tasks._XYZReader(
+        ["https://example.com/{z}/{x}/{y}.png"], 30, cancel_on_gone=True
+    )
+    mock_session = mock.MagicMock()
+    mock_session.get.return_value = mock.MagicMock(status_code=410)
+    reader._session = mock.MagicMock(return_value=mock_session)
+
+    with pytest.raises(tasks.BasemapTaskCancelled):
+        reader(0, 0, 0)
+
+
+def test_xyz_reader_call_gone_without_cancel_on_gone():
+    reader = tasks._XYZReader(
+        ["https://example.com/{z}/{x}/{y}.png"], 30, max_attempts=1
+    )
+    mock_session = mock.MagicMock()
+    mock_session.get.return_value = mock.MagicMock(status_code=410, headers={}, text="")
+    reader._session = mock.MagicMock(return_value=mock_session)
+
+    with pytest.raises(tasks.TileFetchError, match="HTTP 410"):
+        reader(0, 0, 0)
+
+
+def test_xyz_reader_gets_credentials_from_handler():
+    handler = mock.MagicMock()
+    handler.fetch.return_value = (
+        ["https://secure.example.com/{z}/{x}/{y}.png"],
+        {"Authorization": "Bearer first"},
+    )
+
+    reader = tasks._XYZReader(None, 30, credential_handler=handler)
+
+    handler.fetch.assert_called_once()
+    assert reader.urls == ["https://secure.example.com/{z}/{x}/{y}.png"]
+    assert reader.headers == {"Authorization": "Bearer first"}
+    assert "first" in reader.secrets
+
+
+@mock.patch("tethys_basemaps.tasks.time.monotonic")
+def test_xyz_reader_refused_refreshes_credentials(mock_monotonic):
+    mock_monotonic.return_value = 0.0
+    handler = mock.MagicMock()
+    handler.fetch.side_effect = [
+        (["https://example.com/{z}/{x}/{y}.png"], {"Authorization": "Bearer old"}),
+        (["https://example.com/{z}/{x}/{y}.png"], {"Authorization": "Bearer new"}),
+    ]
+    reader = tasks._XYZReader(None, 30, credential_handler=handler)
+    mock_monotonic.return_value = tasks.CREDENTIAL_REFRESH_DELAY + 1
+    mock_session = mock.MagicMock()
+    mock_session.get.side_effect = [
+        mock.MagicMock(status_code=401, headers={}, text=""),
+        mock.MagicMock(status_code=200, content=PNG),
+    ]
+    reader._session = mock.MagicMock(return_value=mock_session)
+
+    assert reader(0, 0, 0) == PNG
+
+    assert handler.fetch.call_count == 2
+    sent = [c.kwargs["headers"] for c in mock_session.get.call_args_list]
+    assert sent == [{"Authorization": "Bearer old"}, {"Authorization": "Bearer new"}]
+    # Both tokens are scrubbed from later errors
+    assert {"old", "new"} <= set(reader.secrets)
+
+
+@mock.patch("tethys_basemaps.tasks.time.monotonic", return_value=0.0)
+def test_xyz_reader_refresh_waits_between_refreshes(mock_monotonic):
+    handler = mock.MagicMock()
+    handler.fetch.return_value = (["https://example.com/{z}/{x}/{y}.png"], {})
+    reader = tasks._XYZReader(None, 30, credential_handler=handler)
+
+    # Just fetched, so a refused request doesn't fetch again
+    assert reader._refresh_credentials(reader._refresh_count) is False
+    handler.fetch.assert_called_once()
+
+
+def test_xyz_reader_refresh_already_done_by_another_thread():
+    handler = mock.MagicMock()
+    handler.fetch.return_value = (["https://example.com/{z}/{x}/{y}.png"], {})
+    reader = tasks._XYZReader(None, 30, credential_handler=handler)
+    reader._refresh_count = 1
+
+    assert reader._refresh_credentials(0) is True
+    handler.fetch.assert_called_once()
+
+
+def test_xyz_reader_refresh_without_handler():
+    reader = tasks._XYZReader(["https://example.com/{z}/{x}/{y}.png"], 30)
+
+    assert reader._refresh_credentials(0) is False
+
+
 def test_xyz_reader_session():
     reader = tasks._XYZReader(
         ["https://example.com/{z}/{x}/{y}.png"],
@@ -419,7 +602,8 @@ def test_xyz_reader_session():
     session = reader._session()
 
     assert session.headers["User-Agent"] == "Tethys Platform basemap capture"
-    assert session.headers["Authorization"] == "Bearer token"
+    # Credentials go on each request, so a refresh takes effect right away
+    assert "Authorization" not in session.headers
     assert reader._session() is session
     assert reader._sessions == [session]
 

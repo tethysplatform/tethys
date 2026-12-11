@@ -7,11 +7,12 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 
+from tethys_services.models import SecureMapService
+from tethys_apps.admin import TethysAppAdmin
 from tethys_apps.models import TethysApp
 from tethys_basemaps.admin import (
     BasemapCaptureAdmin,
     BasemapImageAdmin,
-    TethysAppBasemapsAdmin,
 )
 from tethys_basemaps.forms import BasemapImageSourceForm
 from tethys_basemaps.models import (
@@ -167,7 +168,10 @@ def test_admin_basemap_image_change_browser_image(mock_check, admin_client):
 @pytest.mark.django_db
 def test_admin_basemap_image_change_geotiff_ready(mock_check, admin_client):
     image = BasemapImage.objects.create(
-        name="Test Image", status=BasemapImage.StatusChoices.READY
+        name="Test Image", 
+        status=BasemapImage.StatusChoices.READY,
+        generated_file="test/path/test_generated.tif",
+
     )
     BasemapImageSource.objects.create(
         basemap=image, source_file="basemaps/images/original/test/test.tif"
@@ -403,8 +407,15 @@ def test_basemap_capture_admin_get_fields_add():
         "max_zoom",
         "dask_scheduler",
         "max_requests_per_second",
+        "skip_proxy",
     ]
 
+def test_basemap_capture_admin_get_fields_proxied_service():
+    capture_admin = BasemapCaptureAdmin(BasemapCapture, admin.site)
+    capture = BasemapCapture(name="Test Capture")
+    capture.secure_source = SecureMapService(name="Secure Service", use_proxy=True)
+
+    assert capture_admin.get_fields(None, capture)[-1] == "skip_proxy"
 
 def test_basemap_capture_admin_get_fields_change():
     capture_admin = BasemapCaptureAdmin(BasemapCapture, admin.site)
@@ -465,7 +476,7 @@ def test_admin_tethys_app_basemaps_field(admin_client, test_app):
 def test_tethys_app_basemaps_admin_save_related():
     app = TethysApp.objects.create(name="Basemap Test App", package="basemap_test_app")
     source = PortalBasemapSource.objects.create(name="Test Source", basemap_type="XYZ")
-    app_admin = TethysAppBasemapsAdmin(TethysApp, admin.site)
+    app_admin = TethysAppAdmin(TethysApp, admin.site)
     form = mock.MagicMock(instance=app, cleaned_data={"portal_basemaps": [source]})
 
     app_admin.save_related(None, form, [], True)
@@ -525,14 +536,7 @@ def test_admin_basemap_capture_edit_processing(
     )
 
     assert response.status_code == 200
-    assert response.context["capture_map"]["basemap"] == [
-        {
-            "WMS": {
-                "control_label": "Secure Service",
-                "url": "https://secure.example.com/wms",
-            }
-        }
-    ]
+    assert response.context["capture_map"] is None
     urls = response.context["capture_urls"]
     assert urls["status"] == reverse("basemaps:basemap_status", args=[capture.id])
     assert urls["cancel"] == reverse("basemaps:capture_cancel", args=[capture.id])
@@ -540,39 +544,33 @@ def test_admin_basemap_capture_edit_processing(
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
-@mock.patch("tethys_basemaps.models.BasemapCapture.restart_problem")
-@mock.patch("tethys_basemaps.admin.SecureMapService")
+@mock.patch("tethys_basemaps.models.BasemapCapture.restart_problem", return_value=None)
 @pytest.mark.django_db
-def test_admin_basemap_capture_edit_restart(
-    mock_sms, mock_restart_problem, admin_client
-):
-    capture = BasemapCapture.objects.create(name="Test Capture", min_zoom=4, max_zoom=7)
-    mock_restart_problem.return_value = None
-    service = mock.MagicMock()
-    service.name = (
-        "Secure Service"  # can't pass name= to MagicMock; that names the mock
+def test_admin_basemap_capture_edit_restart(mock_restart_problem, admin_client):
+    source = PortalBasemapSource.objects.create(
+        name="Test Source",
+        basemap_type="XYZ",
+        options={"url": "https://tile.example.com/{z}/{x}/{y}.png"},
     )
-    service._generate_request.return_value = "https://secure.example.com/wms"
-
-    mock_sms.objects.order_by.return_value = [service]
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        source=source,
+        status=BasemapCapture.StatusChoices.CANCELLED,
+        min_zoom=4,
+        max_zoom=7,
+        min_x=0, min_y=0, max_x=100000, max_y=100000,
+    )
     response = admin_client.get(
         f"/admin/tethys_basemaps/basemapcapture/{capture.id}/change/"
     )
 
     assert response.status_code == 200
-    assert response.context["capture_map"]["basemap"] == [
-        {
-            "WMS": {
-                "control_label": "Secure Service",
-                "url": "https://secure.example.com/wms",
-            }
-        }
-    ]
-
+    assert response.context["capture_map"]["basemap"] == [source.format_options()]
     urls = response.context["capture_urls"]
     assert urls["status"] is None
     assert urls["cancel"] is None
     assert urls["restart"] == reverse("basemaps:capture_restart", args=[capture.id])
+    assert response.context["capture_view"]["restart"]["total"] > 0
 
 
 def test_images_changes_ignores_other_formsets():
