@@ -173,7 +173,7 @@ class TestTethysGizmos(unittest.TestCase):
         with self.assertRaises(Exception):
             gizmos_templatetags.jsonify("test_data")
         mock_log.exception.assert_called_with(
-            "Failed to serialize Gizmo data. type %s, Data %r", (str, "test_data")
+            "Failed to serialize Gizmo data. type <class 'str'>"
         )
 
     def test_divide(self):
