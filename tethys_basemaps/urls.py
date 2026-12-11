@@ -23,8 +23,16 @@ urlpatterns = [
         name="original_image_source",
     ),
     path("images/<int:image_id>/cancel/", views.image_cancel, name="image_cancel"),
+    path(
+        "captures/credentials/", views.capture_credentials, name="capture_credentials"
+    ),
     path("captures/upload/", views.capture_upload, name="capture_upload"),
     path("captures/server/", views.capture_server, name="capture_server"),
+    path(
+        "captures/tiles/<int:z>/<int:x>/<int:y>",
+        views.capture_tile_proxy,
+        name="capture_tile_proxy",
+    ),
     path(
         "captures/<int:capture_id>/cancel/", views.capture_cancel, name="capture_cancel"
     ),

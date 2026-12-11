@@ -35,6 +35,7 @@ def _open_client(job):
     scheduler = type(job.scheduler).objects.get(pk=job.scheduler_id)
     return scheduler.client
 
+
 def run_basemap_task(
     func,
     *args,
@@ -103,6 +104,7 @@ def _dask_task_state(job):
         return "unknown", None
     finally:
         client.close()
+
 
 def _fail_if_inline_run_died(record, job_type):
     """

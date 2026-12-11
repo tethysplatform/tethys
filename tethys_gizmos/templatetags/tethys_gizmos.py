@@ -170,9 +170,7 @@ def jsonify(data):
     try:
         return json.dumps(data, default=_json_data_handler)
     except Exception:
-        log.exception(
-            f"Failed to serialize Gizmo data. type {type(data)}"
-        )
+        log.exception(f"Failed to serialize Gizmo data. type {type(data)}")
         raise
 
 

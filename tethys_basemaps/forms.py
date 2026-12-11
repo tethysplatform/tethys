@@ -27,7 +27,7 @@ from tethys_compute.models import DaskScheduler
 
 class TethysAppBasemapsForm(forms.ModelForm):
     portal_basemaps = forms.ModelMultipleChoiceField(
-         queryset=PortalBasemap.objects.exclude(
+        queryset=PortalBasemap.objects.exclude(
             # Images with no generated COG yet (has_cog is a property, so filter on its field)
             Q(basemapimage__isnull=False)
             & (
@@ -195,6 +195,11 @@ class BasemapCaptureForm(forms.ModelForm):
         min_value=1,
         help_text="For server downloads only. Helps avoid hitting rate limits. Leave blank for no limit.",
         widget=forms.NumberInput(attrs={"step": 1, "placeholder": "No limit"}),
+    )
+    skip_proxy = forms.BooleanField(
+        required=False,
+        label="Download directly (skip the proxy)",
+        help_text="Dask workers will have access to credentials while running.",
     )
 
     class Meta:

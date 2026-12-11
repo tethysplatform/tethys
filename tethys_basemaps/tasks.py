@@ -27,6 +27,7 @@ from tethys_basemaps import mbtiles_utilities as mbtiles
 
 CANCEL_CHECK_SECONDS = 1.0  # how often a download looks for its cancel flag
 CANCEL_CHECK_TILES = 500  # how often (in tiles) a build looks for its cancel flag
+CREDENTIAL_REFRESH_DELAY = 30
 DEFAULT_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 PROGRESS_EVERY = 200  # tiles between progress-file updates and actual commits
 REFUSED_STATUSES = frozenset({401, 403})
@@ -83,6 +84,27 @@ class TileFetchError(RuntimeError):
 
 class BasemapTaskCancelled(Exception):
     """The task's cancel flag is set: stop and leave no output behind."""
+
+
+def fill_tile_url(templates, z, x, y):
+    """
+    The URL for tile z/x/y from {z}/{x}/{y} (or {-y}, {bbox}) templates. Spreads the
+    tiles across the templates, which are usually one per subdomain.
+    """
+    template = templates[(x + y) % len(templates)]
+    url = (
+        template.replace("{z}", str(z))
+        .replace("{x}", str(x))
+        .replace("{-y}", str(2**z - 1 - y))
+        .replace("{y}", str(y))
+    )
+    if "{bbox}" in url:
+        # Get the corners of the tile in EPSG:3857 coordinates
+        span = 2 * mbtiles.WEB_MERCATOR_HALF_WORLD / 2**z
+        min_x = -mbtiles.WEB_MERCATOR_HALF_WORLD + x * span
+        max_y = mbtiles.WEB_MERCATOR_HALF_WORLD - y * span
+        url = url.replace("{bbox}", f"{min_x},{max_y - span},{min_x + span},{max_y}")
+    return url
 
 
 def _remove_url_params(url):
@@ -223,20 +245,66 @@ def _make_reader(layer, timeout):
     basemap_type = layer.get("basemap_type")
     if basemap_type == "xyz":
         fetch = layer.get("fetch") or {}
+        credentials = layer.get("credentials")
+        if credentials:
+            credential_handler = _CredentialHandler(
+                credentials["url"], credentials["token"], timeout
+            )
+
         return _XYZReader(
-            layer["urls"],
+            layer.get("urls"),
             timeout,
             headers=layer.get("headers"),
             retry_statuses=fetch.get("retry_statuses"),
             max_requests_per_second=fetch.get("max_requests_per_second"),
             max_attempts=fetch.get("max_attempts", 6),
             max_wait=fetch.get("max_wait", 120),
+            credential_handler=credential_handler if credentials else None,
+            cancel_on_gone=layer.get("cancel_on_gone", False),
         )
     if basemap_type == "mbtiles":
         return _MBTilesReader(layer["path"])
     if basemap_type == "cog":
         return _COGReader(layer["path"], layer.get("style"))
     raise ValueError(f"Unknown layer basemap_type: {basemap_type}")
+
+
+class _CredentialHandler:
+    """
+    Handles a Secure Map Service capture's tile URLs and request headers from Tethys.
+    """
+
+    def __init__(self, url, token, timeout):
+        self.url = url
+        self.token = token
+        self.timeout = timeout
+
+    def fetch(self):
+        """Returns a list of URL templates and a dict of request headers."""
+        import requests
+
+        try:
+            response = requests.post(
+                self.url,
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=self.timeout,
+                allow_redirects=False,
+            )
+        except requests.RequestException as e:
+            raise RuntimeError(
+                f"Could not reach Tethys at {_remove_url_params(self.url)} to get the "
+                f"capture's credentials ({type(e).__name__}). Check that the Dask workers "
+                "can reach that address, or set BASEMAP_WORKER_SERVER_URL."
+            )
+        if response.status_code == 410:
+            raise BasemapTaskCancelled()  # the capture was cancelled or restarted
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"The capture's credentials could not be retrieved. (HTTP {response.status_code}): "
+                f"{response.text[:300]}"
+            )
+        data = response.json()
+        return list(data["urls"]), dict(data.get("headers") or {})
 
 
 class _XYZReader:
@@ -251,23 +319,29 @@ class _XYZReader:
         max_requests_per_second=None,
         max_attempts=6,
         max_wait=120,
+        credential_handler=None,
+        cancel_on_gone=False,
     ):
-        self.urls = urls
         self.timeout = timeout
         self._local = threading.local()
         self._sessions = []
         self._lock = threading.Lock()
-        self.headers = headers or {}
-        self.secrets = [
-            part
-            for value in self.headers.values()
-            for part in (value, value.split(" ", 1)[-1])
-        ]
+        self._refresh_lock = threading.Lock()
+        self._credential_handler = credential_handler
+        if credential_handler is not None:
+            urls, headers = credential_handler.fetch()
+        if not urls:
+            raise ValueError("The layer has no tile URLs.")
+        self.cancel_on_gone = cancel_on_gone
+        self._refresh_count = 0
+        self._last_refresh = time.monotonic()
+        self._set_credentials(urls, headers)
         self.retry_statuses = (
             DEFAULT_RETRY_STATUSES if retry_statuses is None else retry_statuses
         )
         self.max_attempts = max_attempts
         self.max_wait = max_wait
+
         # Minimum time(per second) between two requests per second
         self._min_interval = (
             1 / max_requests_per_second if max_requests_per_second else 0
@@ -281,14 +355,18 @@ class _XYZReader:
     def __call__(self, z, x, y):
         import requests
 
-        url = self._tile_url(z, x, y)
         last = self.max_attempts - 1
         for attempt in range(self.max_attempts):
             # Make sure not to exceed the rate limit for requests
             self._wait_turn()
+            with self._lock:
+                urls = self.urls
+                headers = self.headers
+                refresh_count = self._refresh_count
+            url = fill_tile_url(urls, z, x, y)
             try:
                 response = self._session().get(
-                    url, timeout=self.timeout, allow_redirects=False
+                    url, headers=headers, timeout=self.timeout, allow_redirects=False
                 )
             except requests.RequestException as e:
                 if attempt == last:
@@ -303,10 +381,51 @@ class _XYZReader:
                 return None
             if status == 200:
                 return response.content or None
+            if status == 410 and self.cancel_on_gone:
+                raise BasemapTaskCancelled()
+            if (
+                status in REFUSED_STATUSES
+                and attempt < last
+                and self._refresh_credentials(refresh_count)
+            ):
+                continue
             if status in self.retry_statuses and attempt < last:
                 self._pause_all(response, attempt)
                 continue
             raise TileFetchError(url, response, secrets=self.secrets)
+
+    def _set_credentials(self, urls, headers):
+        headers = headers or {}
+        secrets = [
+            part
+            for value in headers.values()
+            for part in (value, value.split(" ", 1)[-1])
+        ]
+        with self._lock:
+            self.urls = urls
+            self.headers = headers
+            # values to scrub
+            self.secrets = list(getattr(self, "secrets", [])) + secrets
+
+    def _refresh_credentials(self, seen_refresh_count):
+        """
+        Get new credentials from the server after a request was refused.
+
+        Returns True if there are newer credentials than the ones the request used.
+        """
+        if self._credential_handler is None:
+            return False
+        with self._refresh_lock:
+            if self._refresh_count != seen_refresh_count:
+                return True  # another thread already refreshed
+            if time.monotonic() - self._last_refresh < CREDENTIAL_REFRESH_DELAY:
+                return False  # the credentials were just refreshed, don't try again
+            urls, headers = self._credential_handler.fetch()
+            self._set_credentials(urls, headers)
+            with self._lock:
+                self._refresh_count += 1
+            self._last_refresh = time.monotonic()
+            return True
 
     def cancel(self):
         """Stop waiting and retrying. Called once the capture has already failed."""
@@ -323,29 +442,10 @@ class _XYZReader:
         if session is None:
             session = requests.Session()
             session.headers["User-Agent"] = "Tethys Platform basemap capture"
-            session.headers.update(self.headers)
             self._local.session = session
             with self._lock:
                 self._sessions.append(session)
         return session
-
-    def _tile_url(self, z, x, y):
-        template = self.urls[(x + y) % len(self.urls)]
-        url = (
-            template.replace("{z}", str(z))
-            .replace("{x}", str(x))
-            .replace("{-y}", str(2**z - 1 - y))
-            .replace("{y}", str(y))
-        )
-        if "{bbox}" in url:
-            # Get the corners of the tile in EPSG:3857 coordinates
-            span = 2 * mbtiles.WEB_MERCATOR_HALF_WORLD / 2**z
-            min_x = -mbtiles.WEB_MERCATOR_HALF_WORLD + x * span
-            max_y = mbtiles.WEB_MERCATOR_HALF_WORLD - y * span
-            url = url.replace(
-                "{bbox}", f"{min_x},{max_y - span},{min_x + span},{max_y}"
-            )
-        return url
 
     def _wait_turn(self):
         """Make sure to not exceed the rate limit, then take the next slot under the rate cap."""

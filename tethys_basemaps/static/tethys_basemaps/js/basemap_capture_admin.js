@@ -149,6 +149,13 @@ function setUpRestart() {
     const rateInput = document.getElementById("id_max_requests_per_second");
     const daskSchedulerInput = document.getElementById("id_dask_scheduler");
     const rateRow = form.querySelector(".field-max_requests_per_second");
+    const skipProxyRow = form.querySelector(".field-skip_proxy");
+    const skipProxyBox = document.getElementById("id_skip_proxy");
+    const proxiedSources = JSON.parse(
+      document.getElementById("proxied-sources")?.textContent || "[]"
+    );
+    const proxyWarnTiles = JSON.parse(document.getElementById("proxy-warn-tiles").textContent);
+    
     const buttons = form.querySelectorAll(".submit-row input[type=submit]");
     const KEEP_OPEN = " Keep this page open until it finishes.";
     let busy = false;
@@ -197,10 +204,19 @@ function setUpRestart() {
       );
     };
 
+    const updateSkipProxy = () => {
+      if (!skipProxyRow) { return; }
+      const basemap = BASEMAP_CAPTURE.getCurrentBasemap(map);
+      const show = onServer() && !!basemap && proxiedSources.includes(basemap.label);
+      skipProxyRow.classList.toggle("capture-show", show);
+      if (!show && skipProxyBox) { skipProxyBox.checked = false; }  // never send a hidden "yes"
+    };
+
     // Before saving, the status line shows the tile count and a time estimate
     const updateEstimate = () => {
        // the rate only applies to server downloads
-      if (rateRow) { rateRow.hidden = !onServer(); } 
+      if (rateRow) { rateRow.hidden = !onServer(); }
+      updateSkipProxy();
       // don't overwrite progress
       if (busy) { return; }                          
 
@@ -218,9 +234,32 @@ function setUpRestart() {
 
     // rendercomplete covers panning, zooming, switching basemaps and drawing a box
     map.on("rendercomplete", updateEstimate);
+    const BASEMAP_PREFIX = "Basemap: ";
+    const watchBasemap = (layer) => {
+      if (typeof layer.tethys_legend_title === "string" &&
+          layer.tethys_legend_title.startsWith(BASEMAP_PREFIX)) {
+        layer.on("change:visible", updateSkipProxy);
+      }
+    };
+    map.getLayers().forEach(watchBasemap);
+    map.getLayers().on("add", (e) => { watchBasemap(e.element); updateSkipProxy(); });
+
     [maxZoom, rateInput].forEach((el) => el && el.addEventListener("input", updateEstimate));
-    if (daskSchedulerInput) { daskSchedulerInput.addEventListener("change", updateEstimate); }
+    if (daskSchedulerInput) { daskSchedulerInput.addEventListener("change", updateEstimate); } // also updates the checkbox
     updateEstimate();
+
+    // Every tile of a browser capture of a proxied service goes through this Tethys server
+    const confirmProxiedBrowserCapture = (extent, zooms) => {
+      const basemap = BASEMAP_CAPTURE.getCurrentBasemap(map);
+      const plan = basemap && BASEMAP_CAPTURE.getPlan(basemap, extent, zooms.minZoom, zooms.maxZoom);
+      if (!plan || plan.error || !proxiedSources.includes(basemap.label) || plan.count <= proxyWarnTiles) {
+        return true;
+      }
+      return window.confirm(
+        `This capture downloads ${plan.count.toLocaleString()} tiles through the Tethys proxy for ` +
+        `"${basemap.label}", and every tile goes through this Tethys server.\n\nStart the capture anyway?`
+      );
+    };
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -261,6 +300,11 @@ function setUpRestart() {
         },
       });
 
+      if (!daskScheduler && !confirmProxiedBrowserCapture(extent, zooms)) {
+        showStatus("The capture wasn't started.", true);
+        return;
+      }
+
       busy = true;
       setLeaveGuard(true);
       buttons.forEach((b) => { b.disabled = true; });
@@ -271,10 +315,12 @@ function setUpRestart() {
         job = BASEMAP_CAPTURE.startServerCapture({
           map, extent, name, areaDrawn, ...zooms, daskScheduler,
           maxRequestsPerSecond: getRate(),
+          skipProxy: !!(skipProxyBox && skipProxyBox.checked),
           serverUrl: urls.server,
           csrfToken: get_csrf_token(),
         }).catch((error) => {
           if (!error.browserOnly) { throw error; }
+          if (!confirmProxiedBrowserCapture(extent, zooms)) { throw new Error("The capture wasn't started."); }
           // The server can't download this basemap (e.g. a built-in one); 
           // fetch it in the browser instead
           showStatus(`${error.message} Downloading in the browser instead…`);

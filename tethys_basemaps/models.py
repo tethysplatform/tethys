@@ -114,7 +114,9 @@ class BasemapImage(PortalBasemap):
 
     # The storage name of the COG a run in progress is building.
     run_file = models.CharField(
-        max_length=255, blank=True, default="",
+        max_length=255,
+        blank=True,
+        default="",
     )
 
     # The generated COG file for the basemap image. (this is the cog that is being served even if a new one is being generated)
@@ -148,7 +150,7 @@ class BasemapImage(PortalBasemap):
         """
         A storage name for a new generation run's COG that no earlier run's files use.
 
-        A cancelled run never creates its COG, so get_available_name alone would hand 
+        A cancelled run never creates its COG, so get_available_name alone would hand
         its leftover cancel flag to the next run.
         """
         from django.core.files.storage import default_storage
@@ -240,7 +242,13 @@ class BasemapImage(PortalBasemap):
             self.error_message = ""
             self.job = None
             self.save(
-                update_fields=["run_file", "status", "error_message", "job", "updated_at"]
+                update_fields=[
+                    "run_file",
+                    "status",
+                    "error_message",
+                    "job",
+                    "updated_at",
+                ]
             )
 
         try:
@@ -311,7 +319,9 @@ class BasemapImage(PortalBasemap):
         """Delete this basemap's cog's except the one now being served."""
         folder = Path(settings.MEDIA_ROOT) / generated_basemap_upload_path(self, "")
         keep = Path(keep).resolve()
-        remove_files(*(str(old) for old in folder.glob("*_run_*.tif") if old.resolve() != keep))
+        remove_files(
+            *(str(old) for old in folder.glob("*_run_*.tif") if old.resolve() != keep)
+        )
 
     def _stop_run(self):
         from .jobs import cancel_dask_task
@@ -352,7 +362,7 @@ class BasemapImage(PortalBasemap):
         when it is deleted (see BasemapImageSource.delete_files).
         """
         from django.core.files.storage import default_storage
-        
+
         processing = self.status == self.StatusChoices.PROCESSING
         if processing and self.job_id:
             self._stop_run()
@@ -395,6 +405,8 @@ class BasemapImage(PortalBasemap):
             except RasterioError:
                 continue
         return biggest
+
+
 class BasemapImageSource(models.Model):
     """Uploaded image in a BasemapImage's mosaic."""
 
@@ -467,6 +479,11 @@ class BasemapCapture(PortalBasemap):
     max_requests_per_second = models.IntegerField(null=True, blank=True)
     downloaded_on_server = models.BooleanField(default=False)
     area_drawn = models.BooleanField(default=False)
+    skip_proxy = models.BooleanField(
+        default=False,
+        verbose_name="Downloaded directly",
+        help_text="Downloaded straight from the service, not through the Tethys proxy.",
+    )
 
     created_by = models.ForeignKey(
         User,
@@ -477,6 +494,15 @@ class BasemapCapture(PortalBasemap):
 
     class Meta:
         ordering = ("-created_at",)
+
+    @property
+    def uses_proxy(self):
+        """True if a capture uses a secure map service and uses the proxy"""
+        return (
+            self.secure_source is not None
+            and self.secure_source.use_proxy
+            and not self.skip_proxy
+        )
 
     @property
     def tile_content_type(self):

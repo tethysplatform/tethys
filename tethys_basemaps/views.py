@@ -14,10 +14,13 @@ import logging
 import math
 import mimetypes
 import os
+import requests
 import uuid
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
+from django.contrib.auth import get_user_model
+from django.core import signing
 from django.core.files.storage import default_storage
 from django.http import (
     HttpResponse,
@@ -28,6 +31,7 @@ from django.http import (
 )
 from django.urls import reverse
 from django.views.decorators.debug import sensitive_variables
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from tethys_apps.decorators import login_required
@@ -40,14 +44,21 @@ from tethys_basemaps.models import (
     BasemapCapture,
     BasemapImage,
     BasemapImageSource,
-    remove_files
+    remove_files,
 )
 from tethys_basemaps.permissions import (
     can_capture,
     can_view_basemap,
     capture_permission_required,
 )
-from tethys_basemaps.tasks import build_mbtiles, count_tiles, fetch_and_build_mbtiles
+from tethys_basemaps.tasks import (
+    _scrub,
+    build_mbtiles,
+    count_tiles,
+    fetch_and_build_mbtiles,
+    fill_tile_url,
+    tile_ranges,
+)
 from tethys_compute.models import DaskScheduler
 from tethys_services.models import SecureMapService
 
@@ -61,7 +72,20 @@ SECURE_CAPTURE_FETCH = {
     "max_wait": 300,
 }
 SECURE_MAX_RATE = settings.BASEMAP_CAPTURE_MAX_RATE
+PROXY_CAPTURE_MAX_RATE = settings.BASEMAP_CAPTURE_PROXY_MAX_RATE
+PROXY_CAPTURE_WARN_TILES = settings.BASEMAP_CAPTURE_PROXY_WARN_TILES
 TILE_SECONDS = 0.1
+CREDENTIAL_TOKEN_SALT = "tethys_basemaps.capture_credentials"
+
+
+def _capture_token(capture, user):
+    """
+    A signed token that lets a capture's dask worker get its credentials.
+    """
+    return signing.dumps(
+        {"capture": capture.pk, "file": capture.mbtiles_file.name, "user": user.pk},
+        salt=CREDENTIAL_TOKEN_SALT,
+    )
 
 
 def _get_capture_app(request, package):
@@ -84,6 +108,86 @@ def _get_capture_app(request, package):
             "Couldn't find Tethys app with the specified package.", status=404
         )
     return app, None
+
+
+def _worker_url(request, path):
+    """An absolute Tethys url for Dask workers to use."""
+    base = settings.BASEMAP_WORKER_SERVER_URL
+    return base.rstrip("/") + path if base else request.build_absolute_uri(path)
+
+
+def _credential_user(capture, fallback):
+    return capture.created_by or fallback
+
+
+def _capture_from_token(request):
+    """
+    Get the capture and user a capture token is for.
+    Returns either (capture, user, None) if the token is valid, or (None, None, error response) if not.
+    """
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme != "Bearer" or not token:
+        return (
+            None,
+            None,
+            JsonResponse({"error": "A capture token is required."}, status=401),
+        )
+    try:
+        # Verify the token and get the claim containing the capture and user info
+        claim = signing.loads(
+            token,
+            salt=CREDENTIAL_TOKEN_SALT,
+            max_age=settings.BASEMAP_CAPTURE_CREDENTIAL_MAX_AGE,
+        )
+    except signing.BadSignature:
+        return (
+            None,
+            None,
+            JsonResponse({"error": "Invalid or expired capture token."}, status=401),
+        )
+
+    capture = (
+        BasemapCapture.objects.select_related("source", "secure_source")
+        .filter(pk=claim.get("capture"))
+        .first()
+    )
+    if (
+        capture is None
+        or capture.status != BasemapCapture.StatusChoices.PROCESSING
+        or capture.mbtiles_file.name != claim.get("file")
+    ):
+        return (
+            None,
+            None,
+            JsonResponse(
+                {"error": "This capture run is no longer processing."}, status=410
+            ),
+        )
+
+    user = get_user_model().objects.filter(pk=claim.get("user")).first()
+    if not can_capture(user):
+        return (
+            None,
+            None,
+            JsonResponse(
+                {
+                    "error": "The user who started this capture can no longer capture basemaps."
+                },
+                status=403,
+            ),
+        )
+    if capture.source is None and capture.secure_source is None:
+        return (
+            None,
+            None,
+            JsonResponse(
+                {
+                    "error": "The basemap this capture is downloaded from no longer exists."
+                },
+                status=409,
+            ),
+        )
+    return capture, user, None
 
 
 @lru_cache(maxsize=32)
@@ -137,14 +241,53 @@ def _tile_style(path):
     return {"bands": bands} if bands else None
 
 
-def _capture_layer(source, templates, headers, rate):
-    """Build a layer dict used for downloading tiles."""
-    layer = {"basemap_type": "xyz", "urls": templates, "opacity": 1}
-    if headers:
-        layer["headers"] = dict(headers)
-    if isinstance(source, SecureMapService):
-        layer["fetch"] = dict(
-            getattr(settings, "BASEMAP_SECURE_CAPTURE_FETCH", SECURE_CAPTURE_FETCH)
+@sensitive_variables("layer")
+def _capture_layer(request, capture, user, rate):
+    """
+    Build the layer dict the Dask task downloads tiles with.
+    - portal basemap sources will get their urls with any necessary headers.
+    - Secure Map Services will not include credentials but will have a token
+    that the worker can use to get any necessary credentials for the capture
+    instead of passing them directly to the worker.
+    """
+    layer = {"basemap_type": "xyz", "opacity": 1}
+    if capture.secure_source is None:
+        templates, headers = source_tile_templates(capture.source)
+        layer["urls"] = templates
+        if headers:
+            layer["headers"] = dict(headers)
+    elif capture.uses_proxy:
+        path = reverse("basemaps:capture_tile_proxy", kwargs={"z": 0, "x": 0, "y": 0})
+        suffix = "0/0/0"
+        if not path.endswith(suffix):
+            raise ValueError(f"Unexpected capture proxy URL shape: {path}")
+        layer.update(
+            {
+                "urls": [_worker_url(request, path[: -len(suffix)]) + "{z}/{x}/{y}"],
+                "headers": {"Authorization": f"Bearer {_capture_token(capture, user)}"},
+                "cancel_on_gone": True,
+                "fetch": dict(
+                    getattr(
+                        settings, "BASEMAP_SECURE_CAPTURE_FETCH", SECURE_CAPTURE_FETCH
+                    )
+                ),
+            }
+        )
+    else:
+        layer.update(
+            {
+                "credentials": {
+                    "url": _worker_url(
+                        request, reverse("basemaps:capture_credentials")
+                    ),
+                    "token": _capture_token(capture, user),
+                },
+                "fetch": dict(
+                    getattr(
+                        settings, "BASEMAP_SECURE_CAPTURE_FETCH", SECURE_CAPTURE_FETCH
+                    )
+                ),
+            }
         )
     if rate:
         layer.setdefault("fetch", {})["max_requests_per_second"] = rate
@@ -154,7 +297,7 @@ def _capture_layer(source, templates, headers, rate):
 def _concurrency_for(rate):
     """Determine the number of threads needed to reach `rate` or the default if there's no limit."""
     if not rate:
-        return int(getattr(settings, "BASEMAP_CAPTURE_CONCURRENCY", 16))
+        return settings.BASEMAP_CAPTURE_CONCURRENCY
     return max(2, min(16, math.ceil(rate * TILE_SECONDS)))
 
 
@@ -409,6 +552,23 @@ def capture_upload(request):
     return _capture_response(capture, len(entries))
 
 
+def _proxy_load_warning(user, source, total, rate):
+    """Create a awrning message to let the user know before starting a large capture through the proxy."""
+    minutes = math.ceil(total / rate / 60)
+    warning = (
+        f'This capture downloads {total:,} tiles through the Tethys proxy for "{source.name}". '
+        f"At {rate} requests per second that takes about {minutes:,} minutes, and every tile "
+        "goes through this Tethys server."
+    )
+    if user.is_staff:
+        warning += ' To download straight from the service, check "Download directly (skip the proxy)".'
+    return {
+        "warning": warning,
+        "confirm_field": "acknowledge_proxy_load",
+        "tiles": total,
+    }
+
+
 @login_required
 @require_POST
 @capture_permission_required
@@ -427,6 +587,8 @@ def capture_server(request):
         dask_scheduler: the ID of the Dask scheduler to use for the capture
         max_requests_per_second: the maximum number of requests per second the capture should make
         area_drawn: true if the user drew the capture area
+        skip_proxy: download a proxied Secure Map Service directly without using the proxy (staff only)
+        acknowledge_proxy_load: true to start a proxied capture larger than the warning size
     """
     try:
         plan = json.loads(request.body)
@@ -494,18 +656,40 @@ def capture_server(request):
         return HttpResponseBadRequest(f'A basemap named "{name}" already exists.')
 
     is_secure = isinstance(source, SecureMapService)
+    skip_proxy = plan.get("skip_proxy") is True
+    if skip_proxy and not request.user.is_staff:
+        return JsonResponse({"error": "Only staff can skip the proxy."}, status=403)
+    skip_proxy = skip_proxy and is_secure and source.use_proxy
+    proxied = is_secure and source.use_proxy and not skip_proxy
+    max_rate = PROXY_CAPTURE_MAX_RATE if proxied else SECURE_MAX_RATE
+
     rate = plan.get("max_requests_per_second")
     if rate in (None, ""):
-        rate = SECURE_CAPTURE_FETCH["max_requests_per_second"] if is_secure else None
+        if proxied:
+            rate = PROXY_CAPTURE_MAX_RATE
+        elif is_secure:
+            rate = SECURE_CAPTURE_FETCH["max_requests_per_second"]
+        else:
+            rate = None
     else:
         try:
             rate = int(rate)
         except (TypeError, ValueError):
             return HttpResponseBadRequest("Invalid max requests per second.")
-        if not 1 <= rate <= SECURE_MAX_RATE:
+        if not 1 <= rate <= max_rate:
+            where = " for a capture through the proxy" if proxied else ""
             return HttpResponseBadRequest(
-                f"Requests per second must be between 1 and {SECURE_MAX_RATE}."
+                f"Requests per second must be between 1 and {max_rate}{where}."
             )
+
+    if (
+        proxied
+        and total > PROXY_CAPTURE_WARN_TILES
+        and plan.get("acknowledge_proxy_load") is not True
+    ):
+        return JsonResponse(
+            _proxy_load_warning(request.user, source, total, rate), status=409
+        )
     capture = BasemapCapture.objects.create(
         name=name,
         source=None if is_secure else source,
@@ -524,23 +708,28 @@ def capture_server(request):
         max_y=bbox[3],
         area_drawn=plan.get("area_drawn") is True,
         created_by=request.user,
+        skip_proxy=skip_proxy,
     )
     if app:
         capture.apps.add(app)
-    _submit_server_download(capture, source, templates, headers, request.user)
+    _submit_server_download(capture, source, request, resume=False)
     return _capture_response(capture, total)
 
 
-@sensitive_variables("templates", "headers", "layer")  # the tile URLs can hold API keys
-def _submit_server_download(capture, source, templates, headers, user, resume=False):
+@sensitive_variables("templates", "headers", "layer")
+def _submit_server_download(capture, source, request, resume=False):
     """
     Start the Dask job that downloads a capture's tiles, from the plan stored on it.
     """
     rate = capture.max_requests_per_second
-    layer = _capture_layer(source, templates, headers, rate)
+    if capture.uses_proxy:
+        rate = min(rate or PROXY_CAPTURE_MAX_RATE, PROXY_CAPTURE_MAX_RATE)
     concurrency = _concurrency_for(rate)
 
     try:
+        layer = _capture_layer(
+            request, capture, _credential_user(capture, request.user), rate
+        )
         job = run_basemap_task(
             fetch_and_build_mbtiles,
             capture.pk,
@@ -553,7 +742,7 @@ def _submit_server_download(capture, source, templates, headers, user, resume=Fa
             source.name,
             capture.mbtiles_file.path,
             name=f"Download basemap capture {capture.pk}",
-            user=user,
+            user=request.user,
             result_path=capture.result_path,
             non_dask_result_handler=capture.apply_build_result,
             dask_scheduler=capture.dask_scheduler,
@@ -622,7 +811,6 @@ def capture_tile(request, capture_id, z, x, y):
 
 @staff_member_required
 @require_POST
-@sensitive_variables("templates", "headers")
 def capture_restart(request, capture_id):
     """
     Run a cancelled or failed server capture again with its original plan. A failed
@@ -641,7 +829,7 @@ def capture_restart(request, capture_id):
 
     source = capture.source or capture.secure_source
     try:
-        templates, headers = source_tile_templates(source)
+        source_tile_templates(source, _credential_user(capture, request.user))
     except (BrowserOnlySource, ValueError) as e:
         return HttpResponseBadRequest(str(e))
 
@@ -658,9 +846,9 @@ def capture_restart(request, capture_id):
 
     # Only claim it if it's still in the state we checked: if there is more than one restart,
     # the database lets just one of these updates match, and the other gets a 409
-    claimed = BasemapCapture.objects.filter(pk=capture.pk, status=capture.status).update(
-        **fields
-    )
+    claimed = BasemapCapture.objects.filter(
+        pk=capture.pk, status=capture.status
+    ).update(**fields)
     if not claimed:
         return JsonResponse(
             {"error": "The capture changed while restarting. Refresh and try again."},
@@ -671,12 +859,117 @@ def capture_restart(request, capture_id):
     if resume:
         # Clear out any left over files from the last run before starting a new one
         remove_files(capture.result_path, capture.progress_path, capture.cancel_path)
-    _submit_server_download(
-        capture, source, templates, headers, request.user, resume=resume
-    )
+    _submit_server_download(capture, source, request, resume=resume)
+
     total = count_tiles(
         [capture.min_x, capture.min_y, capture.max_x, capture.max_y],
         capture.min_zoom,
         capture.max_zoom,
     )
     return _capture_response(capture, total)
+
+
+# csrf_exempt is used here because Dask workers don't get authenticated
+@csrf_exempt
+@require_POST
+@sensitive_variables("templates", "headers")
+def capture_credentials(request):
+    """
+    Give a Dask worker the tile URLs and request headers for the capture it is
+    downloading. Asking again later gets fresh credentials, e.g. a refreshed OAuth2 token.
+    """
+    capture, user, error = _capture_from_token(request)
+    if error:
+        return error
+    if capture.secure_source is None:
+        return JsonResponse(
+            {"error": "No secure source available for this capture."}, status=409
+        )
+
+    if capture.uses_proxy:
+        return JsonResponse(
+            {"error": "This capture downloads through the Tethys proxy."}, status=409
+        )
+
+    try:
+        templates, headers = source_tile_templates(capture.secure_source, user)
+    except ValueError as e:
+        return JsonResponse({"error": str(e)}, status=409)
+
+    response = JsonResponse({"urls": templates, "headers": headers})
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@sensitive_variables("templates", "headers", "url")
+def capture_tile_proxy(request, z, x, y):
+    """
+    Download one tile of a proxied Secure Map Service capture for its Dask worker.
+    """
+    capture, user, error = _capture_from_token(request)
+    if error:
+        return error
+    if not capture.uses_proxy:
+        return JsonResponse(
+            {"error": "This capture doesn't download through the proxy."}, status=409
+        )
+
+    bbox = [capture.min_x, capture.min_y, capture.max_x, capture.max_y]
+    in_capture = capture.min_zoom <= z <= capture.max_zoom and any(
+        min_x <= x <= max_x and min_y <= y <= max_y
+        for _, min_x, max_x, min_y, max_y in tile_ranges(bbox, z, z)
+    )
+    if not in_capture:
+        return JsonResponse(
+            {"error": "That tile isn't part of this capture."}, status=400
+        )
+
+    service = capture.secure_source
+    try:
+        templates, headers = source_tile_templates(service, user)
+    except ValueError as e:  # includes BrowserOnlySource
+        return JsonResponse({"error": str(e)}, status=409)
+    url = fill_tile_url(templates, z, x, y)
+
+    connection_timeout = (
+        service.connection_timeout if service.connection_timeout is not None else 10
+    )
+    read_timeout = service.read_timeout if service.read_timeout is not None else 30
+    try:
+        upstream_response = requests.get(
+            url,
+            headers=headers,
+            timeout=(connection_timeout, read_timeout),
+            allow_redirects=False,
+        )
+    except requests.Timeout:
+        log.error(f'Capture {capture.pk}: request to "{service.name}" timed out.')
+        return HttpResponse("The map service timed out.", status=504)
+    except requests.RequestException as e:
+        log.error(
+            f'Capture {capture.pk}: request to "{service.name}" failed: {type(e).__name__}'
+        )
+        return HttpResponse("The map service request failed.", status=502)
+
+    content_type = upstream_response.headers.get(
+        "Content-Type", "application/octet-stream"
+    )
+    body = upstream_response.content
+    if upstream_response.status_code != 200:
+        secrets = [
+            part
+            for value in headers.values()
+            for part in (value, value.split(" ", 1)[-1])
+        ]
+        body = _scrub(upstream_response.text[:2000], url, secrets).encode()
+        log.error(
+            f'Capture {capture.pk}: "{service.name}" answered HTTP {upstream_response.status_code}.'
+        )
+    response = HttpResponse(
+        body, status=upstream_response.status_code, content_type=content_type
+    )
+    for header in ("Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
+        if header in upstream_response.headers:
+            response[header] = upstream_response.headers[header]
+    response["Cache-Control"] = "no-store"
+    return response

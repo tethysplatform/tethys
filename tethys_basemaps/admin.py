@@ -128,7 +128,10 @@ class BasemapImageAdmin(admin.ModelAdmin):
         # The images are saved with the inlines, so the mosaic is built after them
         super().save_related(request, form, formsets, change)
         obj = form.instance
-        restart = change and obj.status in (BasemapImage.StatusChoices.CANCELLED, BasemapImage.StatusChoices.FAILED)
+        restart = change and obj.status in (
+            BasemapImage.StatusChoices.CANCELLED,
+            BasemapImage.StatusChoices.FAILED,
+        )
         if not (self._images_changes(formsets) or restart):
             return
 
@@ -148,9 +151,7 @@ class BasemapImageAdmin(admin.ModelAdmin):
             )
             return
         try:
-            obj.start_generation(
-                request.user, dask_scheduler
-            )
+            obj.start_generation(request.user, dask_scheduler)
         except Exception:
             # Refresh the object from the database to get the latest status and error message set in start_generation
             obj.refresh_from_db()
@@ -274,14 +275,15 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
     def get_fields(self, request, obj=None):
         fields = list(self.fields)
         if obj is None:
-            fields += ["dask_scheduler", "max_requests_per_second"]
+            fields += ["dask_scheduler", "max_requests_per_second", "skip_proxy"]
         else:
             fields += ["status"]
             if obj.error_message:
                 fields += ["error_message"]
             if obj.dask_scheduler is not None:
                 fields += ["dask_scheduler", "rate_limit"]
-
+            if obj.secure_source is not None and obj.secure_source.use_proxy:
+                fields += ["skip_proxy"]
         return fields
 
     def get_readonly_fields(self, request, obj=None):
@@ -294,6 +296,7 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             "rate_limit",
             "status",
             "error_message",
+            "skip_proxy",
         )
 
     @admin.display(description="Max requests per second")
@@ -357,13 +360,27 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
                     capture.max_zoom,
                 ),
             }
-        elif capture is not None and capture.downloaded_on_server and status in (BasemapCapture.StatusChoices.FAILED, BasemapCapture.StatusChoices.CANCELLED):
+        elif (
+            capture is not None
+            and capture.downloaded_on_server
+            and status
+            in (
+                BasemapCapture.StatusChoices.FAILED,
+                BasemapCapture.StatusChoices.CANCELLED,
+            )
+        ):
             restart_problem = capture.restart_problem()
 
         if capture is None:
             basemaps = self._get_portal_basemaps()
+            proxied_sources = list(
+                SecureMapService.objects.filter(use_proxy=True).values_list(
+                    "name", flat=True
+                )
+            )
         else:
             basemaps = self._get_capture_basemaps(capture, status)
+            proxied_sources = []
 
         capture_map = None
         if basemaps:
@@ -383,7 +400,12 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
                 ),
             )
 
-        capture_view = {"show_map": capture_map is not None, "extent": None, "restart": restart_info, "restart_problem": restart_problem}
+        capture_view = {
+            "show_map": capture_map is not None,
+            "extent": None,
+            "restart": restart_info,
+            "restart_problem": restart_problem,
+        }
         if capture is not None:
             bounds = [capture.min_x, capture.min_y, capture.max_x, capture.max_y]
             if None not in bounds:
@@ -406,6 +428,8 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
                 "restart": restart_url,
             },
             "gizmos_rendered": [],
+            "proxied_sources": proxied_sources,
+            "proxy_warn_tiles": settings.BASEMAP_CAPTURE_PROXY_WARN_TILES,
         }
 
         return super().changeform_view(request, object_id, form_url, extra_context)

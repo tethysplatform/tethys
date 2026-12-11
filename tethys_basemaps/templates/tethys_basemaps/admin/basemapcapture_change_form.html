@@ -4,6 +4,9 @@
 {% block extrastyle %}
   {{ block.super }}
   {% gizmo_dependencies global_css %}
+  {% if add %}
+    <style>.field-skip_proxy:not(.capture-show) { display: none; }</style>
+  {% endif %}
 {% endblock %}
 
 {% block extrahead %}
@@ -24,5 +27,7 @@
   {% gizmo_dependencies js %}
   {{ capture_urls|json_script:"capture-urls" }}
   {{ capture_view|json_script:"capture-view" }}
+  {{ proxied_sources|json_script:"proxied-sources" }}
+  {{ proxy_warn_tiles|json_script:"proxy-warn-tiles" }}
   <script src="{% static 'tethys_basemaps/js/basemap_capture_admin.js' %}"></script>
 {% endblock %}

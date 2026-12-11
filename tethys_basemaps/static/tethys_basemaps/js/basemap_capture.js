@@ -278,7 +278,7 @@ const BASEMAP_CAPTURE = (function () {
   }
   // Ask the server to download the tiles on a Dask worker. Rejects with error.browserOnly
   // set when only the browser can download this basemap.
-  function startServerCapture({ map, extent, name, minZoom, maxZoom, daskScheduler, maxRequestsPerSecond, serverUrl, csrfToken, app, areaDrawn }) {
+  function startServerCapture({ map, extent, name, minZoom, maxZoom, daskScheduler, maxRequestsPerSecond, serverUrl, csrfToken, app, areaDrawn, skipProxy }) {
     const basemap = getCurrentBasemap(map);
     if (!basemap) {
       return Promise.reject(new Error("Select a basemap to capture."));
@@ -288,31 +288,43 @@ const BASEMAP_CAPTURE = (function () {
       return Promise.reject(new Error(plan.error));
     }
 
-    return fetch(serverUrl, {
+    const send = (payload) => fetch(serverUrl, {
       method: "POST",
       credentials: "same-origin",
       headers: { "X-CSRFToken": csrfToken, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        source: basemap.label,
-        bbox: plan.extent,
-        min_zoom: plan.minZoom,
-        max_zoom: plan.maxZoom,
-        tile_size: plan.tileSize[0],
-        max_requests_per_second: maxRequestsPerSecond,
-        dask_scheduler: daskScheduler,
-        app: app || "",
-        area_drawn: !!areaDrawn,
-      }),
+      body: JSON.stringify(payload),
     }).then((response) => {
       if (response.ok) { return response.json(); }
       return response.text().then((text) => {
         let data = {};
         try { data = JSON.parse(text); } catch (e) { /* plain-text error */ }
+
+        // Confirm the user wants to run a large capture through the proxy before proceeding
+        if (response.status === 409 && data.warning && data.confirm_field && !payload[data.confirm_field]) {
+          if (!window.confirm(`${data.warning}\n\nStart the capture anyway?`)) {
+            throw new Error("The capture wasn't started.");
+          }
+          return send({ ...payload, [data.confirm_field]: true });
+        }
+
         const error = new Error(data.error || text || `HTTP ${response.status}`);
         error.browserOnly = !!data.browser_only;
         throw error;
       });
+    });
+
+    return send({
+      name,
+      source: basemap.label,
+      bbox: plan.extent,
+      min_zoom: plan.minZoom,
+      max_zoom: plan.maxZoom,
+      tile_size: plan.tileSize[0],
+      max_requests_per_second: maxRequestsPerSecond,
+      dask_scheduler: daskScheduler,
+      app: app || "",
+      area_drawn: !!areaDrawn,
+      skip_proxy: !!skipProxy,
     });
   }
 
