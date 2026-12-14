@@ -111,6 +111,15 @@ class TestExpressHelpers(unittest.TestCase):
         app_file = self.write_app_file(COMPONENT_APP_WITH_METADATA_SOURCE)
         self.assertEqual("custom_package", express.get_express_package_name(app_file))
 
+    def test_ensure_tethysapp_namespace_when_no_apps_installed(self):
+        # A None entry in sys.modules makes "import tethysapp" raise ImportError
+        with mock.patch.dict(sys.modules, {"tethysapp": None}):
+            express._ensure_tethysapp_namespace()
+            namespace = sys.modules["tethysapp"]
+
+            self.assertEqual("tethysapp", namespace.__name__)
+            self.assertEqual([], namespace.__path__)
+
     def test_get_express_package_name_explicit_invalid_raises(self):
         for package in ("my-app", "/tmp/escape", "../state", "", "1st_app"):
             with self.subTest(package=package):

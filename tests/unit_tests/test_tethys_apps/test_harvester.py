@@ -71,6 +71,23 @@ class HarvesterTest(unittest.TestCase):
         self.assertNotIn("Tethys Apps Loaded:", mock_stdout.getvalue())
         self.assertNotIn("test_app", mock_stdout.getvalue())
 
+    @mock.patch("sys.stdout", new_callable=io.StringIO)
+    @mock.patch("tethys_apps.harvester.SingletonHarvester._harvest_app_instances")
+    @mock.patch(
+        "tethys_apps.base.express.harvest_express_app", return_value="my_express_app"
+    )
+    def test_harvest_apps_includes_express_app(self, _, mock_harvest_instances, __):
+        """
+        Test for SingletonHarvester.harvest_apps.
+        The express app being run by "tethys run" is harvested with the installed apps.
+        """
+        shv = SingletonHarvester()
+        shv.harvest_apps()
+
+        mock_harvest_instances.assert_called_once()
+        tethys_apps = mock_harvest_instances.call_args.args[0]
+        self.assertEqual("tethysapp.my_express_app", tethys_apps["my_express_app"])
+
     @pytest.mark.django_db
     def test_harvest_get_url_patterns(self):
         """
