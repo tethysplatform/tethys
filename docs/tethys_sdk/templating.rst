@@ -115,6 +115,52 @@ In addition to Django's library of template filters, Tethys also defines several
 .. automodule:: tethys_apps.templatetags.app_theme
    :members: lighten
 
+.. _templating_dependency_tags:
+
+Tethys Dependency Tags
+++++++++++++++++++++++
+
+The ``dependency_script`` and ``dependency_link`` tags add a ``<script>`` or ``<link>`` tag for a JavaScript or CSS dependency that works whether or not the portal serves its dependencies itself (see :ref:`self_hosted_deps_config`):
+
+* When ``STATICFILES_USE_NPM`` is ``False`` (the default), the tag uses the CDN URL you give it.
+* When ``STATICFILES_USE_NPM`` is ``True``, the tag points to a copy of the file in your app's :file:`node_modules` directory instead, so the app works without internet access.
+
+With these tags your templates don't need to check ``STATICFILES_USE_NPM`` themselves. Load them with ``{% load tethys %}``:
+
+.. code-block:: html+django
+
+    {% load tethys %}
+
+    {% block styles %}
+      {{ block.super }}
+      {% dependency_link "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" %}
+    {% endblock %}
+
+    {% block global_scripts %}
+      {{ block.super }}
+      {% dependency_script "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" %}
+    {% endblock %}
+
+For a jsDelivr (``https://cdn.jsdelivr.net/npm/``) or unpkg (``https://unpkg.com/``) URL, the tag works out the local path from the URL: ``https://cdn.jsdelivr.net/npm/<package>@<version>/<path>`` becomes :file:`node_modules/<package>/<path>` in your app's :file:`public` directory. When serving locally, the version in the URL is ignored and the version installed in :file:`node_modules` is used. For a file from any other CDN, give the local path with ``local_path``, relative to your app's static files:
+
+.. code-block:: html+django
+
+    {% dependency_script "https://cdnjs.cloudflare.com/ajax/libs/some-library/1.0.0/some-library.min.js" local_path="my_app/js/some-library.min.js" %}
+
+To provide the local copies, install the packages with ``npm`` in your app's :file:`public` directory:
+
+.. code-block:: bash
+
+    cd tethysapp/my_app/public
+    npm install leaflet@1.9.4
+
+.. note::
+
+    If the tag can't work out a local path and no ``local_path`` is given, it falls back to the CDN URL, which won't load without internet access.
+
+.. automodule:: tethys_apps.templatetags.dependency
+   :members: dependency_script, dependency_link
+
 Template Inheritance
 --------------------
 
