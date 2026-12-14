@@ -1,3 +1,5 @@
+.. _time_picker_gizmo:
+
 ***********
 Time Picker
 ***********

@@ -35,7 +35,7 @@ Time Picker Gizmo
 
 * Added a new ``TimePicker`` gizmo for time-entry form inputs.
 
-See: :doc:`/tethys_sdk/gizmos/time_picker`
+See: :ref:`time_picker_gizmo`
 
 Bug Fixes
 ---------
