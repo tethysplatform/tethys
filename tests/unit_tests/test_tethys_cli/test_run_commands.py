@@ -114,6 +114,42 @@ class TestRunCommand(unittest.TestCase):
         self.assertFalse((self.tethys_home / "express").exists())
         self.mock_subprocess_run.assert_not_called()
 
+    @mock.patch("tethys_cli.run_commands.write_error")
+    @mock.patch("tethys_cli.run_commands.find_spec", return_value=None)
+    def test_reactpy_django_not_installed(self, mock_find_spec, mock_write_error):
+        args = make_args(app_file=str(self.app_file))
+        with self.assertRaises(SystemExit):
+            run_command(args)
+
+        mock_find_spec.assert_called_once_with("reactpy_django")
+        mock_write_error.assert_called_once()
+        self.assertIn("reactpy_django", mock_write_error.call_args.args[0])
+        self.assertFalse((self.tethys_home / "express").exists())
+        self.mock_subprocess_run.assert_not_called()
+
+    @mock.patch("tethys_cli.run_commands.write_error")
+    @mock.patch(
+        "tethys_apps.base.express.get_express_package_name",
+        return_value="not-an-identifier",
+    )
+    def test_invalid_package_name_rejected(self, _, mock_write_error):
+        args = make_args(app_file=str(self.app_file))
+        with self.assertRaises(SystemExit):
+            run_command(args)
+
+        mock_write_error.assert_called_once()
+        self.assertIn("not-an-identifier", mock_write_error.call_args.args[0])
+        self.assertFalse((self.tethys_home / "express").exists())
+        self.mock_subprocess_run.assert_not_called()
+
+    def test_keyboard_interrupt_stops_server_quietly(self):
+        self.mock_subprocess_call.side_effect = KeyboardInterrupt
+        args = make_args(app_file=str(self.app_file))
+
+        run_command(args)  # Does not raise
+
+        self.mock_subprocess_call.assert_called_once()
+
     def test_happy_path(self):
         args = make_args(app_file=str(self.app_file))
         run_command(args)
