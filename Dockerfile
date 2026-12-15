@@ -188,6 +188,7 @@ RUN groupadd www \
 # ADD files from repo
 COPY --chown=www:www resources ${TETHYS_HOME}/tethys/resources/
 COPY --chown=www:www tethys_apps ${TETHYS_HOME}/tethys/tethys_apps/
+COPY --chown=www:www tethys_basemaps ${TETHYS_HOME}/tethys/tethys_basemaps/
 COPY --chown=www:www tethys_cli ${TETHYS_HOME}/tethys/tethys_cli/
 COPY --chown=www:www tethys_components ${TETHYS_HOME}/tethys/tethys_components/
 COPY --chown=www:www tethys_compute ${TETHYS_HOME}/tethys/tethys_compute/
@@ -198,6 +199,7 @@ COPY --chown=www:www tethys_portal ${TETHYS_HOME}/tethys/tethys_portal/
 COPY --chown=www:www tethys_quotas ${TETHYS_HOME}/tethys/tethys_quotas/
 COPY --chown=www:www tethys_sdk ${TETHYS_HOME}/tethys/tethys_sdk/
 COPY --chown=www:www tethys_services ${TETHYS_HOME}/tethys/tethys_services/
+COPY --chown=www:www tethys_tenants ${TETHYS_HOME}/tethys/tethys_tenants/
 COPY --chown=www:www tethys_utils ${TETHYS_HOME}/tethys/tethys_utils/
 COPY --chown=www:www tests ${TETHYS_HOME}/tethys/tests/
 COPY --chown=www:www README.md ${TETHYS_HOME}/tethys/
