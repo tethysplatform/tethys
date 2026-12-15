@@ -8,7 +8,7 @@ Deploying New Versions
 
 .. tip::
 
-    Claude Code users can run the ``/release-tethys`` skill (in :file:`.claude/skills/release-tethys`) from the repository root. It walks through the process described here for major, minor, and patch releases, drafts the What's New page, and stops for confirmation before every step that pushes, publishes, or changes anything on GitHub.
+    Claude Code users can run the ``/release-tethys`` skill (in :file:`.claude/skills/release-tethys`) from the repository root. It walks through the process described here for major, minor, and patch releases, drafts the What's New page, tests installing and upgrading the release, drafts the announcement, and stops for confirmation before every step that pushes, publishes, or changes anything on GitHub.
 
 Versioning
 ==========
@@ -45,7 +45,8 @@ Before creating a new release, there are a few steps that need to be completed t
 4. Update Documentation
 5. Update the What's New Page
 6. Ensure all Checks are Passing
-7. Update Tutorial Solutions
+7. Test Installing the Release Candidate
+8. Update Tutorial Solutions
 
 Merge Applicable Pull Requests
 ------------------------------
@@ -119,6 +120,41 @@ The checks that need to be passing before creating a new release include:
 
 See :ref:`contribute_checks` for more information on the automated GitHub checks.
 
+.. _contribute_deploy_candidate_checks:
+
+Test Installing the Release Candidate
+-------------------------------------
+
+The automated checks test the source code in one fully provisioned Conda environment. They do not install Tethys Platform the way a user does, so a release can pass every check and still publish a package that cannot start a portal. Before creating the release, test the commit that will be released:
+
+1. **Compare the lists that are maintained by hand.** Every dependency in :file:`pyproject.toml` must also be listed in :file:`environment.yml` and :file:`micro_environment.yml`, because the Conda packages are built from those files. Every ``tethys_*`` package in the repository must be copied into the image by the :file:`Dockerfile`.
+2. **Install the commit with pip into a new environment**, with nothing optional installed, then create a portal and start it:
+
+   .. code-block:: bash
+
+       pip install "tethys-platform @ git+https://github.com/tethysplatform/tethys.git@<commit>"
+       tethys gen portal_config
+       tethys db configure
+       tethys start
+
+   Log in, open the apps library and the admin site, and install one or two of the tutorial solutions.
+
+3. **Upgrade a portal from the previous release.** Install the previous release in a new environment, create a portal and install an app, then install the release candidate over it and follow the steps in :ref:`update_tethys`. The portal should start, and ``tethys db migrate`` should apply the migrations that the What's New page says it will.
+4. **Start the development Docker image.** Every push to ``main`` publishes ``tethysplatform/tethys-core:dev-py<python>-dj<django>`` images for the Python and Django versions listed in the ``docker-build`` job of :file:`.github/workflows/tethys.yml`. Start one with a database, as in :file:`docker/docker-compose.yml`, and confirm the portal answers.
+
+Any failure should be fixed with a normal Pull Request before the release is created.
+
+.. tip::
+
+    The scripts that the ``/release-tethys`` skill uses can run these tests on their own. Run them from the repository root, with a scratch directory outside of the repository as the work directory:
+
+    .. code-block:: bash
+
+        python3 .claude/skills/release-tethys/scripts/release_info.py packaging-check <commit>
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py fresh --source git --ref <commit> --workdir <scratch dir>
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py upgrade --from <previous version> --source git --ref <commit> --workdir <scratch dir>
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py docker --image-tag dev-py<python>-dj<django> --ref <commit> --workdir <scratch dir>
+
 Update Tutorial Solutions
 -------------------------
 
@@ -147,7 +183,7 @@ The tutorial repositories are located in the Tethys Platform GitHub organization
 Update Tutorial Solution Tags
 +++++++++++++++++++++++++++++
 
-For major and minor version release updates, use the ``scripts/update_tutorial_tags.py`` script to update the tags in each tutorial solution repository. The script will create new tags for each tutorial solution repository with the new version number so that it matches the links that will be generated for the new version in the documentation.
+For major and minor version release updates, use the ``scripts/update_tutorial_tags.py`` script to update the tags in each tutorial solution repository. The script creates a tag and a GitHub release named for the new version (e.g. ``beginner-4.7``) on each solution branch, as a snapshot of each tutorial's solution code at the time of the release. The tutorials themselves link to the solution branches, so add a new tutorial's repository to the script in the release that first includes that tutorial.
 
 .. important::
 
@@ -275,6 +311,8 @@ Verify Builds Pass
 
 When a new release is created, GitHub Actions will automatically run the  builds for the new version. Navigate to `Tethys Platform Actions <https://github.com/tethysplatform/tethys/actions>`_ and monitor the GitHub actions to ensure the Docker and Conda packages are built and uploaded. If any checks fail, investigate the cause and make any necessary fixes. This may result in the creation of a new patch release.
 
+A successful build only shows that a package was built and uploaded. See :ref:`contribute_deploy_verify_release` for testing that the packages install and run.
+
 Updating Release Packages
 -------------------------
 
@@ -310,8 +348,9 @@ This semi-automated approach can take several days to resolve. If you need the C
 
     The Conda-Forge bot only updates the ``version`` and ``sha256``. Whether the pull request was made by the bot or manually, review the recipe for changes it does not make:
 
-    * Update the ``python_min`` variable if the minimum supported Python version changed (it must match ``requires-python`` in :file:`pyproject.toml`).
-    * Update the ``run`` requirements if dependencies were added, removed, or re-pinned in this release, including the Django version range.
+    * Check the minimum Python version if it changed. Conda-Forge provides a global ``python_min`` (in the `conda-forge-pinning <https://github.com/conda-forge/conda-forge-pinning-feedstock>`_ ``conda_build_config.yaml``). If ``requires-python`` in :file:`pyproject.toml` is at or below the global value, the recipe should not set its own ``python_min``; if it is higher, set ``{% set python_min = "3.X.*" %}`` in the recipe.
+    * Rerender the feedstock whenever ``python_min`` or another pinned variable changes, by commenting ``@conda-forge-admin, please rerender`` on the pull request. The build reads these values from the committed :file:`.ci_support` files, which are only updated by a rerender.
+    * Update the ``run`` requirements if dependencies were added, removed, or re-pinned in this release, including the Django version range. Compare them with :file:`environment.yml`, not just with the release's changes: every dependency in :file:`pyproject.toml` must be listed.
 
 Anaconda Cloud
 ++++++++++++++
@@ -344,3 +383,54 @@ If the PyPI jobs fail because of a temporary problem (e.g. a PyPI outage), re-ru
 .. tip::
 
     For more information on building and uploading packages to PyPI, see the `Python Packaging User Guide <https://packaging.python.org/en/latest/tutorials/packaging-projects/>`_.
+
+.. _contribute_deploy_verify_release:
+
+Verify the Released Packages
+----------------------------
+
+Once the packages are published, confirm that each one works for someone installing it for the first time, and that an existing portal can be upgraded. Use a new environment for every test so that nothing already installed hides a missing dependency.
+
+1. **Install each package** and create a portal with it (``tethys gen portal_config``, ``tethys db configure``, ``tethys start``):
+
+   * ``pip install tethys-platform==<version>`` from PyPI
+   * ``conda install -c conda-forge tethys-platform=<version>`` (after the Conda-Forge build finishes)
+   * ``conda install -c tethysplatform -c conda-forge micro-tethys-platform=<version>``
+   * the ``tethysplatform/tethys-core:<version>-py<python>-dj<django>`` Docker image, started with a database as in :file:`docker/docker-compose.yml`
+
+2. **Check the portal.** Log in as the portal admin and open the home page, the apps library, and the admin site. Confirm that ``tethys version`` reports the new version.
+3. **Install tutorial solutions** at their new ``<prefix>-<MAJOR.MINOR>`` tags with ``tethys install -d`` and open each app. The ``intermediate`` solution of the Key Concepts tutorial, the Bokeh tutorial solution, and the ``configure-map-layout-solution`` of the Map Layout tutorial need no other services.
+4. **Test the upgrade.** Install the previous release in a new environment, create a portal and install an app, then follow :ref:`update_tethys` to upgrade it to the new version. Do this with the default SQLite database and with PostgreSQL. The portal should start, the same admin should be able to log in, the apps should still load, and ``tethys db migrate`` should leave no unapplied migrations.
+5. **Try the new features.** Work through the features and the upgrade notes listed on the What's New page in the running portal.
+
+A package that fails for users cannot be repaired in place. Fix the problem on ``main`` and release a patch (see :ref:`contribute_deploy_patch_release`).
+
+.. tip::
+
+    ``post_release_check.py`` runs steps 1 through 4. For example:
+
+    .. code-block:: bash
+
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py fresh --source conda-forge --version <version> --tutorials <MAJOR.MINOR> --workdir <scratch dir>
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py docker --version <version> --workdir <scratch dir>
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py upgrade --from <previous version> --to <version> --db postgres --workdir <scratch dir>
+        python3 .claude/skills/release-tethys/scripts/post_release_check.py clean --workdir <scratch dir>
+
+    The ``fresh`` command also accepts ``--source pypi`` and ``--source micro``. Each command prints a report and keeps a log of every step in the work directory.
+
+.. _contribute_deploy_announce:
+
+Announce the Release
+--------------------
+
+Announce Major and Minor releases in the `Announcements category of the Tethys Platform Discussions <https://github.com/tethysplatform/tethys/discussions/categories/announcements>`_. Post the announcement after the packages have been verified and the stable documentation shows the new version, so that the links in it lead to the new documentation. A good announcement is short and written for app developers and portal administrators:
+
+* a few highlights of the release, each with a link to its documentation;
+* the steps required to upgrade an existing portal, with the exact commands, taken from the upgrade notes on the What's New page;
+* links to the What's New page, the installation instructions, and the GitHub Release notes;
+* where to report problems;
+* thanks to the contributors of the release.
+
+GitHub Discussions cannot be saved as drafts. To review an announcement in GitHub's editor before posting it, open the new discussion form with the text already filled in. ``release_info.py announcement-link "<title>" <file>`` (in :file:`.claude/skills/release-tethys/scripts`) builds a link that does this.
+
+Patch releases are usually not announced, unless the patch fixes a problem that an earlier announcement described.
