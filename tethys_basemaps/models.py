@@ -206,17 +206,24 @@ class BasemapImage(PortalBasemap):
 
         return {"XYZ": options}
 
-    def refresh_status(self):
+    @property
+    def run_id(self):
+        return self.run_file
+
+    def refresh_status(self, check_dask=True):
         """Apply the generation job's result once it's available"""
         if self.status == self.StatusChoices.PROCESSING:
-            refresh_from_result_file(self, self.apply_generation_result, "generation")
+            refresh_from_result_file(
+                self, self.apply_generation_result, "generation", check_dask
+            )
         return self.status
 
-    def start_generation(self, user, dask_scheduler=None):
+    def start_generation(self, user, request=None, dask_scheduler=None):
         """Build the mosaic COG from this basemap's images."""
         from django.core.files.storage import default_storage
         from .jobs import run_basemap_task
         from .tasks import build_cog
+        from .tokens import build_completion_details
 
         with transaction.atomic():
             target = BasemapImage.objects.select_for_update().get(pk=self.pk)
@@ -262,6 +269,7 @@ class BasemapImage(PortalBasemap):
                 result_path=self.result_path,
                 non_dask_result_handler=self.apply_generation_result,
                 dask_scheduler=dask_scheduler,
+                notify=build_completion_details(self, request) if dask_scheduler else None,
                 cancel_path=self.cancel_path,
             )
         except Exception as e:
@@ -544,21 +552,34 @@ class BasemapCapture(PortalBasemap):
     def apply_build_result(self, result):
         """Apply the result of a build job to this capture. Result comes from the worker"""
         if result.get("ok"):
-            self.mbtiles_file.name = os.path.relpath(
-                result["output_path"], settings.MEDIA_ROOT
-            )
-            self.tile_format = result["tile_format"]
-            self.status = self.StatusChoices.READY
-            self.error_message = ""
+            fields = {
+                "mbtiles_file": os.path.relpath(
+                    result["output_path"], settings.MEDIA_ROOT
+                ),
+                "tile_format": result["tile_format"],
+                "status": self.StatusChoices.READY,
+                "error_message": "",
+            }
         else:
-            self.status = self.StatusChoices.FAILED
-            self.error_message = result.get("error", "Unknown error")
-        self.save()
+            fields = {
+                "status": self.StatusChoices.FAILED,
+                "error_message": result.get("error", "Unknown error"),
+            }
+        BasemapCapture.objects.filter(
+            pk=self.pk, status=self.StatusChoices.PROCESSING
+        ).update(**fields)
+        self.refresh_from_db()
 
-    def refresh_status(self):
+    @property
+    def run_id(self):
+        return self.mbtiles_file.name
+
+    def refresh_status(self, check_dask=True):
         """Apply the build job's result once it's available, and return the status."""
         if self.status == self.StatusChoices.PROCESSING:
-            refresh_from_result_file(self, self.apply_build_result, "capture")
+            refresh_from_result_file(
+                self, self.apply_build_result, "capture", check_dask
+            )
         return self.status
 
     def cancel(self, user=None):

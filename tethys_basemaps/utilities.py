@@ -8,6 +8,12 @@
 """
 
 
+def refresh_processing_basemaps(*querysets):
+    for queryset in querysets:
+        for basemap in queryset.filter(status="processing"):
+            basemap.refresh_status(check_dask=False)
+
+
 def get_app_basemaps(app):
     """
     MapView basemap definitions for the portal basemaps chosen for an app
@@ -19,12 +25,19 @@ def get_app_basemaps(app):
     Returns:
         list<dict>: Basemap definitions to add to a MapView's basemap list.
     """
-    from tethys_basemaps.models import BasemapCapture
+    from tethys_basemaps.models import BasemapCapture, BasemapImage
 
     if app is None:
         return []
     # MapLayout.app is the app class; get_active_app() returns the database row
     db_app = app.db_object if hasattr(app, "db_object") else app
+
+    # Make sure that all the basemaps being retreived here
+    # are up-to-date with their processing status
+    refresh_processing_basemaps(
+        BasemapCapture.objects.filter(apps=db_app),
+        BasemapImage.objects.filter(apps=db_app),
+    )
 
     # Only the basemaps selected for this app (the apps M2M on PortalBasemap)
     assigned = db_app.portal_basemaps.select_related(

@@ -21,6 +21,7 @@ from django.db.utils import ProgrammingError, OperationalError
 from django.utils.html import format_html
 from django.shortcuts import reverse
 from django.db import models
+from django.db.models import Q
 from django.template.loader import render_to_string
 from social_django.admin import UserSocialAuthOption
 from tethys_quotas.admin import TethysAppQuotasSettingInline, UserQuotasSettingInline
@@ -44,7 +45,8 @@ from tethys_apps.models import (
     PersistentStoreDatabaseSetting,
     ProxyApp,
 )
-from tethys_basemaps.models import PortalBasemap
+from tethys_basemaps.models import PortalBasemap, BasemapCapture, BasemapImage
+from tethys_basemaps.utilities import refresh_processing_basemaps
 from tethys_portal.optional_dependencies import (
     optional_import,
     has_module,
@@ -355,9 +357,30 @@ class UserSocialAuthInline(admin.TabularInline):
     refresh_button.short_description = "Refresh Token"
 
 
+class PortalBasemapChoiceField(forms.ModelMultipleChoiceField):
+    """Basemap picker that shows the status of basemaps that aren't ready yet."""
+
+    def label_from_instance(self, obj):
+        capture = getattr(obj, "basemapcapture", None)
+        if capture is not None and capture.status != BasemapCapture.StatusChoices.READY:
+            return f"{obj.name} ({capture.get_status_display().lower()})"
+        return obj.name
+
+
 class TethysAppAdminForm(forms.ModelForm):
-    portal_basemaps = forms.ModelMultipleChoiceField(
-        queryset=PortalBasemap.objects.order_by("name"),
+    portal_basemaps = PortalBasemapChoiceField(
+        queryset=PortalBasemap.objects.exclude(
+            basemapcapture__status__in=["processing", "failed", "cancelled"]
+        )
+        .exclude(
+            Q(basemapimage__isnull=False)
+            & (
+                Q(basemapimage__generated_file__isnull=True)
+                | Q(basemapimage__generated_file="")
+            )
+        )
+        .select_related("basemapcapture", "basemapimage")
+        .order_by("name"),
         required=False,
         widget=FilteredSelectMultiple(
             verbose_name="Portal Basemaps",
@@ -371,9 +394,21 @@ class TethysAppAdminForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-
+        refresh_processing_basemaps(
+            BasemapCapture.objects.all(), BasemapImage.objects.all()
+        )
         if self.instance.pk:
-            self.fields["portal_basemaps"].initial = self.instance.portal_basemaps.all()
+            field = self.fields["portal_basemaps"]
+            assigned = self.instance.portal_basemaps.all()
+            field.queryset = (
+                PortalBasemap.objects.filter(
+                    Q(pk__in=field.queryset.values("pk"))
+                    | Q(pk__in=assigned.values("pk"))
+                )
+                .select_related("basemapcapture", "basemapimage")
+                .order_by("name")
+            )
+            field.initial = assigned
 
 
 class TethysAppAdmin(GuardedModelAdmin):
