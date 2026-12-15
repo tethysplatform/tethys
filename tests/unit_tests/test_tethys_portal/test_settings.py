@@ -1,7 +1,16 @@
 import datetime as dt
 from importlib import reload
 from unittest import mock, TestCase
+from django.core.exceptions import ImproperlyConfigured
 from tethys_portal import settings
+from tethys_portal.optional_dependencies import has_module
+
+
+def has_module_without_social_django(module, from_module=None):
+    """Stand-in for has_module that acts as if social-auth-app-django is not installed."""
+    if module == "social_django":
+        return False
+    return has_module(module, from_module=from_module)
 
 
 class TestSettings(TestCase):
@@ -351,3 +360,75 @@ class TestSettings(TestCase):
     def test_additional_settings_files(self, _):
         reload(settings)
         self.assertEqual(settings.TEST_SETTING, "Test Setting")
+
+    @mock.patch(
+        "tethys_portal.optional_dependencies.has_module",
+        side_effect=has_module_without_social_django,
+    )
+    @mock.patch(
+        "tethys_portal.settings.yaml.safe_load",
+        return_value={
+            "settings": {
+                "AUTHENTICATION_BACKENDS": ["social_core.backends.google.GoogleOAuth2"]
+            }
+        },
+    )
+    def test_social_backend_without_social_django(self, _, __):
+        # A failed reload leaves settings half-loaded, so reload it again once the mocks are gone
+        self.addCleanup(reload, settings)
+
+        with self.assertRaises(ImproperlyConfigured):
+            reload(settings)
+
+    @mock.patch(
+        "tethys_portal.optional_dependencies.has_module",
+        side_effect=has_module_without_social_django,
+    )
+    @mock.patch(
+        "tethys_portal.settings.yaml.safe_load",
+        return_value={
+            "settings": {
+                "AUTHENTICATION_BACKENDS": [
+                    "tethys_services.backends.hydroshare.HydroShareOAuth2"
+                ]
+            }
+        },
+    )
+    def test_tethys_social_backend_without_social_django(self, _, __):
+        self.addCleanup(reload, settings)
+
+        with self.assertRaises(ImproperlyConfigured):
+            reload(settings)
+
+    @mock.patch(
+        "tethys_portal.optional_dependencies.has_module",
+        side_effect=has_module_without_social_django,
+    )
+    @mock.patch(
+        "tethys_portal.settings.yaml.safe_load",
+        return_value={"settings": {}},
+    )
+    def test_no_social_backend_without_social_django(self, _, __):
+        # No social login configured, so a missing package is fine
+        reload(settings)
+        self.assertFalse(
+            any(
+                backend.startswith(("social_core.", "tethys_services.backends."))
+                for backend in settings.AUTHENTICATION_BACKENDS
+            )
+        )
+
+    @mock.patch(
+        "tethys_portal.settings.yaml.safe_load",
+        return_value={
+            "settings": {
+                "AUTHENTICATION_BACKENDS": ["social_core.backends.google.GoogleOAuth2"]
+            }
+        },
+    )
+    def test_social_backend_with_social_django(self, _):
+        # social-auth-app-django is installed in the test environment
+        reload(settings)
+        self.assertIn(
+            "social_core.backends.google.GoogleOAuth2", settings.AUTHENTICATION_BACKENDS
+        )
