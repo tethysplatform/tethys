@@ -7,6 +7,7 @@ ARG MICRO_TETHYS=false
 ARG DJANGO_VERSION=4.2.*
 ARG DJANGO_CHANNELS_VERSION
 ARG DAPHNE_VERSION
+ARG TETHYS_VERSION
 
 RUN echo "Build Options: Python ${PYTHON_VERSION}, Django ${DJANGO_VERSION}, Daphne ${DAPHNE_VERSION}, Django Channels ${DJANGO_CHANNELS_VERSION}, Micro Tethys ${MICRO_TETHYS}"
 
@@ -214,7 +215,13 @@ RUN git config --global --add safe.directory ${TETHYS_HOME}/tethys
 ARG MAMBA_DOCKERFILE_ACTIVATE=1
 
 # Install Tethys Platform
-RUN pip install --no-deps -e .
+# Only part of the repo is copied into the image, so git sees the checkout as
+# modified and setuptools_scm would report a dev version (e.g. 4.7.1.dev0 for
+# 4.7.0). Use TETHYS_VERSION as the version when it is given.
+RUN if [ -n "${TETHYS_VERSION}" ]; then \
+      export SETUPTOOLS_SCM_PRETEND_VERSION="${TETHYS_VERSION}"; \
+    fi \
+  && pip install --no-deps -e .
 RUN tethys gen portal_config
 
 # Install channel-redis
