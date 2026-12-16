@@ -161,7 +161,7 @@ def test_basemap_image_refresh_status_processing(mock_refresh):
     result = image.refresh_status()
 
     mock_refresh.assert_called_once_with(
-        image, image.apply_generation_result, "generation"
+        image, image.apply_generation_result, "generation", True
     )
     assert result == "processing"
 
@@ -575,10 +575,14 @@ def test_basemap_capture_unique_output_name_no_slug(mock_storage):
     )
 
 
-@mock.patch.object(BasemapCapture, "save")
-def test_basemap_capture_apply_build_result(mock_save, settings, tmp_path):
+def test_basemap_capture_apply_build_result(db, settings, tmp_path):
     settings.MEDIA_ROOT = str(tmp_path)
-    capture = BasemapCapture(status=BasemapCapture.StatusChoices.PROCESSING)
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        min_zoom=0,
+        max_zoom=1,
+        status=BasemapCapture.StatusChoices.PROCESSING,
+    )
 
     capture.apply_build_result(
         {
@@ -588,22 +592,38 @@ def test_basemap_capture_apply_build_result(mock_save, settings, tmp_path):
         }
     )
 
+    capture.refresh_from_db()
     assert capture.mbtiles_file.name == "captures/test.mbtiles"
     assert capture.tile_format == "jpg"
     assert capture.status == BasemapCapture.StatusChoices.READY
     assert capture.error_message == ""
-    mock_save.assert_called_once()
 
 
-@mock.patch.object(BasemapCapture, "save")
-def test_basemap_capture_apply_build_result_failed(mock_save):
-    capture = BasemapCapture(status=BasemapCapture.StatusChoices.PROCESSING)
+def test_basemap_capture_apply_build_result_failed(db):
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        min_zoom=0,
+        max_zoom=1,
+        status=BasemapCapture.StatusChoices.PROCESSING,
+    )
 
     capture.apply_build_result({"ok": False, "error": "Test error"})
 
+    capture.refresh_from_db()
     assert capture.status == BasemapCapture.StatusChoices.FAILED
     assert capture.error_message == "Test error"
-    mock_save.assert_called_once()
+
+
+def test_basemap_capture_apply_build_result_not_processing(db):
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        min_zoom=0,
+        max_zoom=1,
+        status=BasemapCapture.StatusChoices.CANCELLED,
+    )
+    capture.apply_build_result({"ok": False, "error": "Test error"})
+    capture.refresh_from_db()
+    assert capture.status == BasemapCapture.StatusChoices.CANCELLED
 
 
 @mock.patch("tethys_basemaps.models.refresh_from_result_file")
@@ -612,7 +632,9 @@ def test_basemap_capture_refresh_status_processing(mock_refresh):
 
     result = capture.refresh_status()
 
-    mock_refresh.assert_called_once_with(capture, capture.apply_build_result, "capture")
+    mock_refresh.assert_called_once_with(
+        capture, capture.apply_build_result, "capture", True
+    )
     assert result == "processing"
 
 

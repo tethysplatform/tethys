@@ -269,7 +269,9 @@ class BasemapImage(PortalBasemap):
                 result_path=self.result_path,
                 non_dask_result_handler=self.apply_generation_result,
                 dask_scheduler=dask_scheduler,
-                notify=build_completion_details(self, request) if dask_scheduler else None,
+                notify=(
+                    build_completion_details(self, request) if dask_scheduler else None
+                ),
                 cancel_path=self.cancel_path,
             )
         except Exception as e:

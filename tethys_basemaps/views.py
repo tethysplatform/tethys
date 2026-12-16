@@ -80,7 +80,6 @@ SECURE_MAX_RATE = settings.BASEMAP_CAPTURE_MAX_RATE
 PROXY_CAPTURE_MAX_RATE = settings.BASEMAP_CAPTURE_PROXY_MAX_RATE
 PROXY_CAPTURE_WARN_TILES = settings.BASEMAP_CAPTURE_PROXY_WARN_TILES
 TILE_SECONDS = 0.1
-CREDENTIAL_TOKEN_SALT = "tethys_basemaps.capture_credentials"
 
 
 def _get_capture_app(request, package):

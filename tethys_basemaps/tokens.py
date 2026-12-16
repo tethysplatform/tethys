@@ -92,7 +92,7 @@ def get_capture_from_credential_token(token):
     if (
         capture is None
         or capture.status != BasemapCapture.StatusChoices.PROCESSING
-        or capture.mbtiles_file.name != claim.get("file")
+        or capture.run_id != claim.get("file")
     ):
         return None, None, "This capture run is no longer processing.", 410
 
