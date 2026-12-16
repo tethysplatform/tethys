@@ -967,7 +967,7 @@ def install_command(args):
             f"ERROR: Application installation failed with exit code {return_code}."
         )
 
-        return
+        exit(return_code)
 
     if app_name is not None:
         multiple_app_mode_check(app_name, quiet_mode=args.quiet)
