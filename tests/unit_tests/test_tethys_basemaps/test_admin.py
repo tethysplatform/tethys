@@ -557,6 +557,34 @@ def test_tethys_app_basemaps_admin_save_related():
     assert list(app.portal_basemaps.values_list("name", flat=True)) == ["Test Source"]
 
 
+@mock.patch.object(BasemapImageAdmin, "_stay_while_processing")
+@mock.patch.object(admin.ModelAdmin, "response_add")
+def test_basemap_image_admin_response_add(mock_super_response, mock_stay):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    image = mock.MagicMock()
+
+    result = image_admin.response_add(request, image)
+
+    mock_super_response.assert_called_once_with(request, image, None)
+    mock_stay.assert_called_once_with(request, image, mock_super_response.return_value)
+    assert result is mock_stay.return_value
+
+
+@mock.patch.object(BasemapImageAdmin, "_stay_while_processing")
+@mock.patch.object(admin.ModelAdmin, "response_change")
+def test_basemap_image_admin_response_change(mock_super_response, mock_stay):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    image = mock.MagicMock()
+
+    result = image_admin.response_change(request, image)
+
+    mock_super_response.assert_called_once_with(request, image)
+    mock_stay.assert_called_once_with(request, image, mock_super_response.return_value)
+    assert result is mock_stay.return_value
+
+
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
 @mock.patch("tethys_basemaps.admin.SecureMapService")
 @pytest.mark.django_db
