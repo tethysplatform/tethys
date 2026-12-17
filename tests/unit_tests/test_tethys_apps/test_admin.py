@@ -22,6 +22,7 @@ from tethys_apps.admin import (
     SchedulerSettingInline,
     PersistentStoreDatabaseSettingInline,
     PersistentStoreDatabaseSettingForm,
+    PortalBasemapChoiceField,
     TethysAppAdmin,
     TethysExtensionAdmin,
     CustomUser,
@@ -49,6 +50,8 @@ from tethys_apps.models import (
     PersistentStoreDatabaseSetting,
     ProxyApp,
 )
+
+from tethys_basemaps.models import PortalBasemap, BasemapCapture
 
 
 class TestTethysAppAdmin(unittest.TestCase):
@@ -955,6 +958,42 @@ class TestTethysAppAdmin(unittest.TestCase):
 
         mock_register.assert_called()
         mock_logwarning.assert_called_with("Unable to register UserKeys.")
+
+    @pytest.mark.django_db
+    def test_PortalBasemapChoiceField_label_capture_not_ready(self):
+        field = PortalBasemapChoiceField(queryset=PortalBasemap.objects.none())
+        mock_basemap = mock.MagicMock()
+        mock_basemap.name = "Test Capture"
+        mock_basemap.basemapcapture.status = BasemapCapture.StatusChoices.PROCESSING
+        mock_basemap.basemapcapture.get_status_display.return_value = "Processing"
+
+        ret = field.label_from_instance(mock_basemap)
+
+        self.assertEqual("Test Capture (processing)", ret)
+
+    @pytest.mark.django_db
+    def test_PortalBasemapChoiceField_label_capture_ready(self):
+        field = PortalBasemapChoiceField(queryset=PortalBasemap.objects.none())
+        mock_basemap = mock.MagicMock()
+        mock_basemap.name = "Test Capture"
+        mock_basemap.basemapcapture.status = BasemapCapture.StatusChoices.READY
+        mock_basemap.basemapimage = None
+
+        ret = field.label_from_instance(mock_basemap)
+
+        self.assertEqual("Test Capture", ret)
+
+    @pytest.mark.django_db
+    def test_PortalBasemapChoiceField_label_source(self):
+        field = PortalBasemapChoiceField(queryset=PortalBasemap.objects.none())
+        mock_basemap = mock.MagicMock()
+        mock_basemap.name = "Test Source"
+        mock_basemap.basemapcapture = None
+        mock_basemap.basemapimage = None
+
+        ret = field.label_from_instance(mock_basemap)
+
+        self.assertEqual("Test Source", ret)
 
 
 class TestUserSocialAuthInline(unittest.TestCase):

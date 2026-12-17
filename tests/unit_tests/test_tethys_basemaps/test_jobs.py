@@ -253,6 +253,20 @@ def test_refresh_from_result_file_result_written_late(mock_state, tmp_path):
     mock_objects.filter.assert_not_called()
 
 
+@mock.patch("tethys_basemaps.jobs._dask_task_state")
+def test_refresh_from_result_file_skip_dask(mock_state):
+    mock_record = mock.MagicMock(result_path=None, job_id=1)
+    mock_objects = mock.MagicMock()
+    type(mock_record).objects = mock_objects
+    mock_apply = mock.MagicMock()
+
+    jobs.refresh_from_result_file(mock_record, mock_apply, "capture", check_dask=False)
+
+    mock_apply.assert_not_called()
+    mock_state.assert_not_called()
+    mock_objects.filter.assert_not_called()
+
+
 def test_cancel_dask_task_no_key():
     mock_job = mock.MagicMock(key="")
 

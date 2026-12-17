@@ -154,6 +154,12 @@ def test_basemap_image_as_basemap_unexpected_url(mock_reverse):
         assert str(result["XYZ"]["url"])
 
 
+def test_basemap_image_run_id():
+    image = BasemapImage(run_file="test/path/run_file.json")
+
+    assert image.run_id == "test/path/run_file.json"
+
+
 @mock.patch("tethys_basemaps.models.refresh_from_result_file")
 def test_basemap_image_refresh_status_processing(mock_refresh):
     image = BasemapImage(status=BasemapImage.StatusChoices.PROCESSING)
@@ -1010,6 +1016,28 @@ def test_basemap_image_largest_source_pixel_amount(db, settings, tmp_path):
     assert image.get_largest_source_pixel_amount() == 200
 
 
+@mock.patch("rasterio.open")
+def test_basemap_image_largest_source_pixel_amount_error(mock_open, db):
+    from rasterio.errors import RasterioError
+    from pathlib import Path
+
+    image = BasemapImage.objects.create(name="Test Image")
+    for name in ("small.tif", "largest.tif", "medium.tif"):
+        BasemapImageSource.objects.create(basemap=image, source_file=f"original/{name}")
+
+    small = mock.MagicMock()
+    small.__enter__.return_value = mock.MagicMock(width=100, height=100)
+    medium = mock.MagicMock()
+    medium.__enter__.return_value = mock.MagicMock(width=300, height=200)
+
+    # The largest image can't be read, so it should be skipped
+    mock_open.side_effect = [small, RasterioError("Could not open largest.tif"), medium]
+
+    assert image.get_largest_source_pixel_amount() == 300 * 200
+    opened = [Path(call.args[0]).name for call in mock_open.call_args_list]
+    assert opened == ["small.tif", "largest.tif", "medium.tif"]
+
+
 def test_basemap_capture_uses_proxy():
     from tethys_services.models import SecureMapService
 
@@ -1048,3 +1076,9 @@ def test_basemap_capture_resumable_tiles_unreadable_file(settings, tmp_path):
     (tmp_path / "captures/test.mbtiles.partial").write_bytes(b"not a database")
 
     assert _failed_server_capture().resumable_tiles() == 0
+
+
+def test_basemap_capture_run_id():
+    capture = BasemapCapture(mbtiles_file="captures_test/test.mbtiles")
+
+    assert capture.run_id == "captures_test/test.mbtiles"
