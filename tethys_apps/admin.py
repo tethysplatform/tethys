@@ -23,7 +23,6 @@ from django.shortcuts import reverse
 from django.db import models
 from django.db.models import Q
 from django.template.loader import render_to_string
-from social_django.admin import UserSocialAuthOption
 from tethys_quotas.admin import TethysAppQuotasSettingInline, UserQuotasSettingInline
 from guardian.admin import GuardedModelAdmin
 from guardian.shortcuts import assign_perm, remove_perm
@@ -53,11 +52,14 @@ from tethys_portal.optional_dependencies import (
     MissingOptionalDependency,
 )
 from django.contrib.contenttypes.models import ContentType
-from social_django.models import UserSocialAuth
 
 # optional imports
 MFAApp = optional_import("myAppNameConfig", from_module="mfa.apps")
 User_Keys = optional_import("User_Keys", from_module="mfa.models")
+UserSocialAuthOption = optional_import(
+    "UserSocialAuthOption", from_module="social_django.admin"
+)
+UserSocialAuth = optional_import("UserSocialAuth", from_module="social_django.models")
 JSONEditorWidget = optional_import(
     "JSONEditorWidget", from_module="django_json_widget.widgets"
 )
@@ -312,51 +314,6 @@ class SecureMapServiceSettingInline(TethysAppSettingInline):
     model = SecureMapServiceSetting
 
 
-class UserSocialAuthInline(admin.TabularInline):
-    template = "tethys_portal/admin/edit_inline/tabular.html"
-    model = UserSocialAuth
-    verbose_name = "Linked OAuth2 Account"
-    verbose_name_plural = "Linked OAuth2 Accounts"
-    extra = 0
-    fields = ("provider", "token_expires", "refresh_button")
-    readonly_fields = fields
-
-    class Media:
-        js = (
-            "tethys_sdk/js/csrf.js",
-            "tethys_portal/js/social_token_refresh.js",
-        )
-
-    def has_add_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    def token_expires(self, obj):
-        remaining = obj.expiration_timedelta()
-        if remaining is None:
-            return "Unknown"
-        if remaining.total_seconds() <= 0:
-            return "Expired"
-        return f"in {str(remaining).split('.')[0]}"
-
-    def refresh_button(self, obj):
-        if not obj.extra_data.get("refresh_token"):
-            return "No refresh token"
-        url = reverse("user:social_refresh", kwargs={"association_id": obj.id})
-        next_url = reverse("admin:auth_user_change", args=(obj.user_id,))
-        url = f"{url}?{urlencode({'next': next_url})}"
-        return format_html(
-            '<button type="button" class="btn btn-primary btn-sm" '
-            'data-social-refresh-url="{}" data-next="{}">Refresh Token</button>',
-            reverse("user:social_refresh", kwargs={"association_id": obj.id}),
-            reverse("admin:auth_user_change", args=(obj.user_id,)),
-        )
-
-    refresh_button.short_description = "Refresh Token"
-
-
 class PortalBasemapChoiceField(forms.ModelMultipleChoiceField):
     """Basemap picker that shows the status of basemaps that aren't ready yet."""
 
@@ -505,15 +462,17 @@ class CustomUser(UserAdmin):
     def change_view(self, *args, **kwargs):
         if not isinstance(self.inlines, list):
             self.inlines = list(self.inlines)
-        extra_inlines = [UserQuotasSettingInline, UserSocialAuthInline]
+        extra_inlines = [UserQuotasSettingInline]
+        if has_module(UserSocialAuth):
+            extra_inlines.append(UserSocialAuthInline)
         for inline in extra_inlines:
             if inline not in self.inlines:
                 self.inlines.append(inline)
         response = super().change_view(*args, **kwargs)
 
-        # remove inline so it does not interfere with other models that relate to User
-        self.inlines.remove(UserQuotasSettingInline)
-        self.inlines.remove(UserSocialAuthInline)
+        # Remove the extra inlines so they do not interfere with other models that relate to User
+        for inline in extra_inlines:
+            self.inlines.remove(inline)
 
         return response
 
@@ -821,43 +780,89 @@ class ProxyAppAdmin(GuardedModelAdmin):
     obj_perms_manage_template = "tethys_apps/guardian/extend_obj_perms_manage.html"
 
 
-class TethysUserSocialAuthAdmin(UserSocialAuthOption):
-    list_display = (*UserSocialAuthOption.list_display, "token_expires")
-    exclude = ("extra_data",)
-    readonly_fields = ("formatted_extra_data", "token_expires", "refresh_button")
+if has_module(UserSocialAuth):
 
-    class Media:
-        js = (
-            "tethys_sdk/js/csrf.js",
-            "tethys_portal/js/social_token_refresh.js",
-        )
+    class UserSocialAuthInline(admin.TabularInline):
+        template = "tethys_portal/admin/edit_inline/tabular.html"
+        model = UserSocialAuth
+        verbose_name = "Linked OAuth2 Account"
+        verbose_name_plural = "Linked OAuth2 Accounts"
+        extra = 0
+        fields = ("provider", "token_expires", "refresh_button")
+        readonly_fields = fields
 
-    @admin.display(description="Extra data")
-    def formatted_extra_data(self, obj):
-        return format_html(
-            "<pre>{}</pre>",
-            json.dumps(obj.extra_data or {}, indent=2, sort_keys=True, default=str),
-        )
+        class Media:
+            js = (
+                "tethys_sdk/js/csrf.js",
+                "tethys_portal/js/social_token_refresh.js",
+            )
 
-    @admin.display(description="Token expires")
-    def token_expires(self, obj):
-        remaining = obj.expiration_timedelta()
-        if remaining is None:
-            return "Unknown"
-        if remaining.total_seconds() <= 0:
-            return "Expired"
-        return f"in {str(remaining).split('.')[0]}"
+        def has_add_permission(self, request, obj=None):
+            return False
 
-    @admin.display(description="Refresh Token")
-    def refresh_button(self, obj):
-        if not obj.extra_data.get("refresh_token"):
-            return "No refresh token"
-        return format_html(
-            '<button type="button" class="btn btn-primary btn-sm" '
-            'data-social-refresh-url="{}" data-next="{}">Refresh Token</button>',
-            reverse("user:social_refresh", kwargs={"association_id": obj.id}),
-            reverse("admin:social_django_usersocialauth_change", args=(obj.pk,)),
-        )
+        def has_delete_permission(self, request, obj=None):
+            return False
+
+        def token_expires(self, obj):
+            remaining = obj.expiration_timedelta()
+            if remaining is None:
+                return "Unknown"
+            if remaining.total_seconds() <= 0:
+                return "Expired"
+            return f"in {str(remaining).split('.')[0]}"
+
+        def refresh_button(self, obj):
+            if not obj.extra_data.get("refresh_token"):
+                return "No refresh token"
+            url = reverse("user:social_refresh", kwargs={"association_id": obj.id})
+            next_url = reverse("admin:auth_user_change", args=(obj.user_id,))
+            url = f"{url}?{urlencode({'next': next_url})}"
+            return format_html(
+                '<button type="button" class="btn btn-primary btn-sm" '
+                'data-social-refresh-url="{}" data-next="{}">Refresh Token</button>',
+                reverse("user:social_refresh", kwargs={"association_id": obj.id}),
+                reverse("admin:auth_user_change", args=(obj.user_id,)),
+            )
+
+        refresh_button.short_description = "Refresh Token"
+
+    class TethysUserSocialAuthAdmin(UserSocialAuthOption):
+        list_display = (*UserSocialAuthOption.list_display, "token_expires")
+        exclude = ("extra_data",)
+        readonly_fields = ("formatted_extra_data", "token_expires", "refresh_button")
+
+        class Media:
+            js = (
+                "tethys_sdk/js/csrf.js",
+                "tethys_portal/js/social_token_refresh.js",
+            )
+
+        @admin.display(description="Extra data")
+        def formatted_extra_data(self, obj):
+            return format_html(
+                "<pre>{}</pre>",
+                json.dumps(obj.extra_data or {}, indent=2, sort_keys=True, default=str),
+            )
+
+        @admin.display(description="Token expires")
+        def token_expires(self, obj):
+            remaining = obj.expiration_timedelta()
+            if remaining is None:
+                return "Unknown"
+            if remaining.total_seconds() <= 0:
+                return "Expired"
+            return f"in {str(remaining).split('.')[0]}"
+
+        @admin.display(description="Refresh Token")
+        def refresh_button(self, obj):
+            if not obj.extra_data.get("refresh_token"):
+                return "No refresh token"
+            return format_html(
+                '<button type="button" class="btn btn-primary btn-sm" '
+                'data-social-refresh-url="{}" data-next="{}">Refresh Token</button>',
+                reverse("user:social_refresh", kwargs={"association_id": obj.id}),
+                reverse("admin:social_django_usersocialauth_change", args=(obj.pk,)),
+            )
 
 
 register_custom_group()
@@ -868,5 +873,6 @@ if has_module(User_Keys):
 admin.site.register(ProxyApp, ProxyAppAdmin)
 admin.site.register(TethysApp, TethysAppAdmin)
 admin.site.register(TethysExtension, TethysExtensionAdmin)
-admin.site.unregister(UserSocialAuth)
-admin.site.register(UserSocialAuth, TethysUserSocialAuthAdmin)
+if has_module(UserSocialAuth):
+    admin.site.unregister(UserSocialAuth)
+    admin.site.register(UserSocialAuth, TethysUserSocialAuthAdmin)

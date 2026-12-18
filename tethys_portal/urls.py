@@ -182,16 +182,6 @@ user_urls = [
         tethys_portal_user.change_password,
         name="change_password",
     ),
-    re_path(
-        r"^disconnect/(?P<provider>[\w.@+-]+)/(?P<association_id>[0-9]+)/$",
-        tethys_portal_user.social_disconnect,
-        name="disconnect",
-    ),
-    re_path(
-        r"^refresh-token/(?P<association_id>[0-9]+)/$",
-        tethys_portal_user.refresh_social_token_endpoint,
-        name="social_refresh",
-    ),
     re_path(r"^delete-account/$", tethys_portal_user.delete_account, name="delete"),
     re_path(
         r"^clear-workspace/(?P<root_url>[\w.@+-]+)/$",
@@ -202,6 +192,23 @@ user_urls = [
         r"^manage-storage/$", tethys_portal_user.manage_storage, name="manage_storage"
     ),
 ]
+
+# Only add social authentication URLs if the social-auth-app-django module is available
+if has_module(psa_views):
+    user_urls.extend(
+        [
+            re_path(
+                r"^disconnect/(?P<provider>[\w.@+-]+)/(?P<association_id>[0-9]+)/$",
+                tethys_portal_user.social_disconnect,
+                name="disconnect",
+            ),
+            re_path(
+                r"^refresh-token/(?P<association_id>[0-9]+)/$",
+                tethys_portal_user.refresh_social_token_endpoint,
+                name="social_refresh",
+            ),
+        ]
+    )
 
 developer_urls = [
     re_path(r"^gizmos/", include(("tethys_gizmos.urls", "gizmos"), namespace="gizmos")),

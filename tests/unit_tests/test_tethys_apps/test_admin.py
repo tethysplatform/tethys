@@ -1,7 +1,9 @@
 from datetime import timedelta
+import importlib
 import json
 import pytest
 from pathlib import Path
+import sys
 import unittest
 from unittest import mock
 from django.db.utils import ProgrammingError
@@ -50,6 +52,39 @@ from tethys_apps.models import (
     PersistentStoreDatabaseSetting,
     ProxyApp,
 )
+from tethys_portal.optional_dependencies import has_module
+
+
+def social_django_not_installed():
+    """
+    Make every ``social_django`` import fail, as if social-auth-app-django were
+    not installed. Use it as a context manager: ``with social_django_not_installed():``.
+
+    A ``None`` entry in ``sys.modules`` makes Python raise ImportError for that
+    module. Submodules that are already loaded (e.g. ``social_django.models``)
+    must be blocked too, or Python would just hand back the loaded copy.
+    """
+    blocked = {
+        name: None
+        for name in list(sys.modules)
+        if name == "social_django" or name.startswith("social_django.")
+    }
+    blocked["social_django"] = None
+    return mock.patch.dict(sys.modules, blocked)
+
+
+def import_fresh_copy(module_name):
+    """
+    Import a new copy of ``module_name`` and return it. The copy every other
+    test uses is put back afterwards, so nothing leaks between tests.
+    """
+    original = sys.modules.pop(module_name)
+    try:
+        return importlib.import_module(module_name)
+    finally:
+        sys.modules[module_name] = original
+        parent_name, _, child_name = module_name.rpartition(".")
+        setattr(sys.modules[parent_name], child_name, original)
 
 from tethys_basemaps.models import PortalBasemap, BasemapCapture
 
@@ -1127,3 +1162,79 @@ class TestTethysUserSocialAuthAdmin(unittest.TestCase):
         mock_obj.extra_data = {}
 
         self.assertEqual("No refresh token", ret.refresh_button(mock_obj))
+
+
+class TestAdminSocialAuthIsOptional(unittest.TestCase):
+    """
+    social-auth-app-django is an optional dependency, so the admin has to work
+    with and without it.
+    """
+
+    @mock.patch("django.contrib.auth.admin.UserAdmin.change_view")
+    @pytest.mark.django_db
+    def test_custom_user_change_view_with_social_django(self, mock_ua_change_view):
+        ret = CustomUser(mock.MagicMock(), mock.MagicMock())
+
+        # Record which inlines are attached while Django renders the page
+        inlines_during_call = []
+        mock_ua_change_view.side_effect = lambda *args, **kwargs: (
+            inlines_during_call.extend(ret.inlines)
+        )
+
+        ret.change_view(mock.MagicMock())
+
+        # Check that both extra inlines are attached during the call
+        self.assertIn(UserQuotasSettingInline, inlines_during_call)
+        self.assertIn(UserSocialAuthInline, inlines_during_call)
+
+        # Check that the extra inlines are not present in the instance after the call
+        self.assertNotIn(UserQuotasSettingInline, ret.inlines)
+        self.assertNotIn(UserSocialAuthInline, ret.inlines)
+
+    @mock.patch("tethys_apps.admin.has_module", return_value=False)
+    @mock.patch("django.contrib.auth.admin.UserAdmin.change_view")
+    @pytest.mark.django_db
+    def test_custom_user_change_view_without_social_django(
+        self, mock_ua_change_view, _
+    ):
+        ret = CustomUser(mock.MagicMock(), mock.MagicMock())
+        inlines_during_call = []
+        mock_ua_change_view.side_effect = lambda *args, **kwargs: (
+            inlines_during_call.extend(ret.inlines)
+        )
+
+        ret.change_view(mock.MagicMock())
+
+        # Only the quotas inline is shown during the call, the social auth inline is skipped
+        self.assertIn(UserQuotasSettingInline, inlines_during_call)
+        self.assertNotIn(UserSocialAuthInline, inlines_during_call)
+        self.assertNotIn(UserQuotasSettingInline, ret.inlines)
+
+    @pytest.mark.django_db
+    def test_social_auth_admin_registered_with_social_django(self):
+        from django.contrib import admin
+        from social_django.models import UserSocialAuth
+
+        registry = admin.site._registry
+        self.assertIn(UserSocialAuth, registry)
+        self.assertIsInstance(registry[UserSocialAuth], TethysUserSocialAuthAdmin)
+
+    @mock.patch("django.contrib.admin.site")
+    @pytest.mark.django_db
+    def test_admin_loads_without_social_django(self, mock_site):
+        from django.contrib.auth.models import Group
+
+        # Check that the admin can be imported without social_django installed
+        with social_django_not_installed():
+            fresh_admin = import_fresh_copy("tethys_apps.admin")
+
+        # Assert that UserSocialAuth is a placeholder and the social auth admin classes are not defined
+        self.assertFalse(has_module(fresh_admin.UserSocialAuth))
+        self.assertFalse(hasattr(fresh_admin, "UserSocialAuthInline"))
+        self.assertFalse(hasattr(fresh_admin, "TethysUserSocialAuthAdmin"))
+
+        # Assert that only Group and User are swapped out. UserSocialAuth is never touched
+        unregistered = [c.args[0] for c in mock_site.unregister.call_args_list]
+        registered = [c.args[0] for c in mock_site.register.call_args_list]
+        self.assertListEqual([Group, User], unregistered)
+        self.assertNotIn(fresh_admin.UserSocialAuth, registered)

@@ -1,3 +1,4 @@
+import importlib
 import pytest
 import sys
 import unittest
@@ -707,3 +708,37 @@ class TethysPortalUserTests(unittest.TestCase):
         )
         mock_messages.assert_called_with(mock_request, "Refreshed test_provider token.")
         mock_redirect.assert_called_with(mock_reverse("user:settings"))
+
+
+class TethysPortalUserWithoutSocialAuthTests(unittest.TestCase):
+    """
+    social-auth-app-django is an optional dependency, so the user views have
+    to load without it.
+    """
+
+    def test_user_views_load_without_social_django(self):
+        from tethys_portal.optional_dependencies import has_module
+
+        # Block the social_django module and its submodules to simulate it not being installed
+        blocked = {
+            name: None
+            for name in list(sys.modules)
+            if name == "social_django" or name.startswith("social_django.")
+        }
+        blocked["social_django"] = None
+
+        # Keep a reference to the original module so it can be restored later and remove the module from Python's import cache so the import below runs user.py again
+        original = sys.modules.pop("tethys_portal.views.user")
+
+        # Import the user views module while social_django is blocked to test that it loads without it
+        try:
+            with mock.patch.dict(sys.modules, blocked):
+                fresh_user_views = importlib.import_module("tethys_portal.views.user")
+        finally:
+            # Restore the original module in sys.modules
+            sys.modules["tethys_portal.views.user"] = original
+
+            # The fresh import also replaced tethys_portal.views.user, this points it back
+            sys.modules["tethys_portal.views"].user = original
+
+        self.assertFalse(has_module(fresh_user_views.UserSocialAuth))
