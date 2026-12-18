@@ -20,6 +20,8 @@ Existing portals need the following steps when upgrading to this release:
 * **Apply database migrations.** This release adds tables for Secure Map Services and Portal Basemaps. Run ``tethys db migrate`` (step 4 of :ref:`update_tethys`) before serving with the new code.
 * **Set a** ``SALT_KEY`` **before using Secure Map Services.** API keys for Secure Map Services are encrypted before they're stored, and Tethys won't save them unless ``SALT_KEY`` is set in :file:`portal_config.yml`. Portals created with an earlier ``tethys gen portal_config`` don't have one. Generate one with ``tethys settings --generate-salt-key``.
 * **Password reset is now off by default.** The "Forgot your password?" link and the password reset pages are only available when ``ENABLE_PASSWORD_RESET`` is ``True`` and email is configured. Portals that use email password reset must turn it back on with ``tethys settings --set TETHYS_PORTAL_CONFIG.ENABLE_PASSWORD_RESET True`` (see :ref:`setup_email_capabilities`).
+* **4.7.1:** ``tethys install`` **now exits with an error when the app fails to install.** It used to exit with status 0, so CI jobs, Docker builds and scripts carried on after a failed install. They now stop at that step.
+* **4.7.1: Single sign-on on a pip or** ``micro-tethys-platform`` **install needs** ``social-auth-app-django``. If ``AUTHENTICATION_BACKENDS`` lists a social auth backend and the package isn't installed, the portal now stops at start-up with an error that says how to install it (see :ref:`single_sign_on_config`).
 
 Secure Map Services
 -------------------
@@ -91,6 +93,8 @@ Deprecations and Compatibility
 Bug Fixes
 ---------
 
+* The 4.7.0 PyPI, ``micro-tethys-platform`` and Docker packages can start a portal again: ``social-auth-app-django`` is optional again as documented, ``micro-tethys-platform`` installs its missing dependencies, and the Docker image includes the ``tethys_basemaps`` and ``tethys_tenants`` packages and reports the correct version: `PR 1334 <https://github.com/tethysplatform/tethys/pull/1334>`_
+* ``tethys install`` now exits with a non-zero status when installing the app fails, so scripts and Docker builds stop at a failed install instead of carrying on: `PR 1334 <https://github.com/tethysplatform/tethys/pull/1334>`_
 * Node statuses of finished condor workflows are served from the database instead of expiring: `PR 1298 <https://github.com/tethysplatform/tethys/pull/1298>`_
 * Component app fixes for very large event data and for maps with no layers: `PR 1320 <https://github.com/tethysplatform/tethys/pull/1320>`_
 * ``SALT_KEY`` warning is no longer shown before :file:`portal_config.yml` is created: `PR 1316 <https://github.com/tethysplatform/tethys/pull/1316>`_
