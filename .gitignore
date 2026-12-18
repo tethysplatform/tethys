@@ -40,4 +40,5 @@ conda.recipe/meta.yaml
 tethysapp-*
 _build
 .claude/*
+!.claude/skills/
 .remember/
