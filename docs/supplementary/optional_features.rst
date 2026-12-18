@@ -4,7 +4,7 @@
 Optional Features
 *****************
 
-With the release of ``micro-tethys-platform`` and starting with Tethys v5.0 many features of Tethys Platform will become optional and require additional dependencies to be installed. This is done to limit the size of the environment and allow Tethys Portal administrators more flexibility in deciding what features are needed in their deployment. The following list of features are optional and will require the listed dependencies to be installed for that feature to be enabled:
+With the release of ``micro-tethys-platform``, for installs from PyPI with pip, and starting with Tethys v5.0, many features of Tethys Platform will become optional and require additional dependencies to be installed. This is done to limit the size of the environment and allow Tethys Portal administrators more flexibility in deciding what features are needed in their deployment. The following list of features are optional and will require the listed dependencies to be installed for that feature to be enabled:
 
 Security Features
 =================

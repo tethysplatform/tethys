@@ -7,6 +7,7 @@ ARG MICRO_TETHYS=false
 ARG DJANGO_VERSION=4.2.*
 ARG DJANGO_CHANNELS_VERSION
 ARG DAPHNE_VERSION
+ARG TETHYS_VERSION
 
 RUN echo "Build Options: Python ${PYTHON_VERSION}, Django ${DJANGO_VERSION}, Daphne ${DAPHNE_VERSION}, Django Channels ${DJANGO_CHANNELS_VERSION}, Micro Tethys ${MICRO_TETHYS}"
 
@@ -188,6 +189,7 @@ RUN groupadd www \
 # ADD files from repo
 COPY --chown=www:www resources ${TETHYS_HOME}/tethys/resources/
 COPY --chown=www:www tethys_apps ${TETHYS_HOME}/tethys/tethys_apps/
+COPY --chown=www:www tethys_basemaps ${TETHYS_HOME}/tethys/tethys_basemaps/
 COPY --chown=www:www tethys_cli ${TETHYS_HOME}/tethys/tethys_cli/
 COPY --chown=www:www tethys_components ${TETHYS_HOME}/tethys/tethys_components/
 COPY --chown=www:www tethys_compute ${TETHYS_HOME}/tethys/tethys_compute/
@@ -198,6 +200,7 @@ COPY --chown=www:www tethys_portal ${TETHYS_HOME}/tethys/tethys_portal/
 COPY --chown=www:www tethys_quotas ${TETHYS_HOME}/tethys/tethys_quotas/
 COPY --chown=www:www tethys_sdk ${TETHYS_HOME}/tethys/tethys_sdk/
 COPY --chown=www:www tethys_services ${TETHYS_HOME}/tethys/tethys_services/
+COPY --chown=www:www tethys_tenants ${TETHYS_HOME}/tethys/tethys_tenants/
 COPY --chown=www:www tethys_utils ${TETHYS_HOME}/tethys/tethys_utils/
 COPY --chown=www:www tests ${TETHYS_HOME}/tethys/tests/
 COPY --chown=www:www README.md ${TETHYS_HOME}/tethys/
@@ -212,7 +215,13 @@ RUN git config --global --add safe.directory ${TETHYS_HOME}/tethys
 ARG MAMBA_DOCKERFILE_ACTIVATE=1
 
 # Install Tethys Platform
-RUN pip install --no-deps -e .
+# Only part of the repo is copied into the image, so git sees the checkout as
+# modified and setuptools_scm would report a dev version (e.g. 4.7.1.dev0 for
+# 4.7.0). Use TETHYS_VERSION as the version when it is given.
+RUN if [ -n "${TETHYS_VERSION}" ]; then \
+      export SETUPTOOLS_SCM_PRETEND_VERSION="${TETHYS_VERSION}"; \
+    fi \
+  && pip install --no-deps -e .
 RUN tethys gen portal_config
 
 # Install channel-redis

@@ -40,6 +40,7 @@ There are a few build args (``ARG``) that are used to support building the image
 * ``MICRO_TETHYS``: A flag to indicate whether to build a minimal Tethys image. The default is ``false``.
 * ``DJANGO_CHANNELS_VERSION``: The version of Django Channels to use in the image. The default is ``null``.
 * ``DAPHNE_VERSION``: The version of Daphne to use in the image. The default is ``null``.
+* ``TETHYS_VERSION``: The version to install Tethys Platform as (e.g. ``4.7.1``). The default is ``null``, which derives the version from git. The release workflow sets it to the release tag, because the image only copies part of the repository and the version derived from git would otherwise be a development version (e.g. ``4.7.1.dev0`` for ``4.7.0``).
 
 See :ref:`contrib_building_the_docker_image` for instructions on building the Docker image with build args.
 

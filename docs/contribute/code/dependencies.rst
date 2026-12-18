@@ -19,6 +19,8 @@ The Python dependencies are tracked in several Conda :file:`environment.yml` fil
 * :file:`micro_environment.yml`: Lists only the minimal dependencies needed to run Tethys Platform, excluding the dependencies needed by optional features. This file is used to build the Micro-Tethys release of Tethys Platform (see: :ref:`contrib_deps_optional_dependencies`). 
 * :file:`docs/docs_environment.yml`: Lists the Python dependencies needed to build the Tethys Platform documentation.
 
+The required dependencies are also listed in the ``dependencies`` section of :file:`pyproject.toml`. This list is used when Tethys Platform is installed from PyPI with pip. The conda packages and the Docker image install Tethys Platform with ``pip install --no-deps``, so they get their dependencies only from the :file:`environment.yml` files, never from :file:`pyproject.toml`.
+
 
 .. _contrib_deps_optional_dependencies:
 
@@ -34,7 +36,7 @@ To support backward compatibility, the primary release of Tethys Platform (4.X) 
 Adding Dependencies
 -------------------
 
-When adding new dependencies to Tethys Platform, developers should consider whether the dependency is required for the core functionality of Tethys Platform or if it is supporting an optional feature. If the dependency is required for core functionality, it should be added to both the :file:`environment.yml` and :file:`micro_environment.yml` files. If the dependency is needed for an optional feature, it should be added to the :file:`environment.yml` file only in the Optional Dependency section. The documentation for the features should include instructions for installing the optional dependency to enable the feature. For an example of optional dependency installation instructions in the documentation, see :ref:`persistent_stores_api`.
+When adding new dependencies to Tethys Platform, developers should consider whether the dependency is required for the core functionality of Tethys Platform or if it is supporting an optional feature. If the dependency is required for core functionality, it should be added to all three lists: the ``dependencies`` section of :file:`pyproject.toml`, :file:`environment.yml`, and :file:`micro_environment.yml`. If the dependency is needed for an optional feature, it should be added to the :file:`environment.yml` file only in the Optional Dependency section, and the code must import it with ``optional_import`` and check for it with ``has_module`` (from ``tethys_portal.optional_dependencies``) so that Tethys Platform still works when it is not installed. The documentation for the features should include instructions for installing the optional dependency to enable the feature. For an example of optional dependency installation instructions in the documentation, see :ref:`persistent_stores_api`.
 
 Add dependencies to the :file:`environment.yml` files as **unpinned** dependencies (without a version number). This enables the dependencies to automatically update to their latest versions during automated testing runs, allowing potential issues introduced by these new versions to be detected. Dependencies are automatically pinned to the versions used in the last successful test run during the release process to ensure greater stability in the releases.
 
