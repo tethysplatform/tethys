@@ -32,6 +32,7 @@ from importlib import import_module
 from importlib.machinery import SourceFileLoader
 
 from django.contrib.messages import constants as message_constants
+from django.core.exceptions import ImproperlyConfigured
 
 from tethys_apps.utilities import relative_to_tethys_home
 from tethys_utils import deprecation_warning
@@ -330,6 +331,16 @@ AUTHENTICATION_BACKENDS = tuple(
 ALLOW_JWT_BASIC_AUTHENTICATION = portal_config_settings.pop(
     "ALLOW_JWT_BASIC_AUTHENTICATION", False
 )
+
+# Ensure social authentication backends are only used if social-auth-app-django is installed
+if not has_module("social_django") and any(
+    b.startswith("social_core.") or b.startswith("tethys_services.backends.")
+    for b in AUTHENTICATION_BACKENDS
+):
+    raise ImproperlyConfigured(
+        "Social authentication backends are configured but social-auth-app-django "
+        "is not installed. Install it with: pip install social-auth-app-django"
+    )
 
 RESOURCE_QUOTA_HANDLERS = portal_config_settings.pop(
     "RESOURCE_QUOTA_HANDLERS_OVERRIDE",

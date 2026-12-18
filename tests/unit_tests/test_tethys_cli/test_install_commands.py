@@ -2465,8 +2465,10 @@ class TestInstallCommands(TestCase):
     @mock.patch("tethys_cli.install_commands.call", return_value=1)
     @mock.patch("tethys_cli.install_commands.Path")
     @mock.patch("tethys_cli.cli_colors.pretty_output")
+    @mock.patch("tethys_cli.install_commands.exit", side_effect=SystemExit)
     def test_setup_py_deprecation_warning(
         self,
+        _mock_exit,
         mock_pretty_output,
         mock_path,
         _,
@@ -2498,7 +2500,9 @@ class TestInstallCommands(TestCase):
             without_dependencies=True,
         )
 
-        install_commands.install_command(args)
+        # The mocked pip install fails, so the command exits after the warnings
+        with self.assertRaises(SystemExit):
+            install_commands.install_command(args)
 
         po_call_args = mock_pretty_output().__enter__().write.call_args_list
         warning_messages = [call[0][0] for call in po_call_args]
@@ -2523,15 +2527,17 @@ class TestInstallCommands(TestCase):
     @mock.patch("tethys_cli.install_commands.call", return_value=1)
     @mock.patch("tethys_cli.install_commands.Path")
     @mock.patch("tethys_cli.cli_colors.pretty_output")
+    @mock.patch("tethys_cli.install_commands.exit", side_effect=SystemExit)
     def test_pip_error(
         self,
+        mock_exit,
         mock_pretty_output,
         mock_path,
         _,
         __,
         ___,
     ):
-        """Test that a warning is displayed when setup.py file is detected."""
+        """Test that a failed app install shows an error and exits with pip's code."""
         file_path = self.root_app_path / "install-no-dep.yml"
 
         mock_path.return_value = file_path
@@ -2547,7 +2553,8 @@ class TestInstallCommands(TestCase):
             without_dependencies=True,
         )
 
-        install_commands.install_command(args)
+        with self.assertRaises(SystemExit):
+            install_commands.install_command(args)
 
         po_call_args = mock_pretty_output().__enter__().write.call_args_list
         warning_messages = [call[0][0] for call in po_call_args]
@@ -2557,6 +2564,9 @@ class TestInstallCommands(TestCase):
             "ERROR: Application installation failed with exit code 1.",
             warning_messages,
         )
+
+        # Check that the command exits with pip's non-zero code
+        mock_exit.assert_called_once_with(1)
 
     @mock.patch("builtins.input", side_effect=["y"])
     @mock.patch("tethys_cli.install_commands.call")

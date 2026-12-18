@@ -213,7 +213,7 @@ OAUTH_CONFIG
 
 .. important::
 
-    These settings require the ``social-auth-app-django`` library to be installed. Starting with Tethys 5.0 or if you are using ``micro-tethys-platform``, you will need to install ``social-auth-app-django`` using conda or pip as follows:
+    These settings require the ``social-auth-app-django`` library to be installed. Starting with Tethys 5.0, or if you installed Tethys from PyPI with pip or are using ``micro-tethys-platform``, you will need to install ``social-auth-app-django`` using conda or pip as follows:
 
     .. code-block:: bash
 

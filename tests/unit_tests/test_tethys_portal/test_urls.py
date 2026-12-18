@@ -1,9 +1,26 @@
+import sys
+from importlib import reload
 from unittest import mock
 from django.test import override_settings
 
 
-from django.urls import reverse, resolve
+from django.urls import reverse, resolve, NoReverseMatch, clear_url_caches
 from tethys_sdk.testing import TethysTestCase
+
+
+def social_django_not_installed():
+    """
+    Make every ``social_django`` import fail, as if social-auth-app-django were
+    not installed. Already-loaded submodules are blocked too, or Python would
+    just hand back the loaded copy.
+    """
+    blocked = {
+        name: None
+        for name in list(sys.modules)
+        if name == "social_django" or name.startswith("social_django.")
+    }
+    blocked["social_django"] = None
+    return mock.patch.dict(sys.modules, blocked)
 
 
 class TestUrls(TethysTestCase):
@@ -129,6 +146,51 @@ class TestUrls(TethysTestCase):
         self.assertEqual(
             "tethys_portal.views.user.change_password", resolver._func_path
         )
+
+    def test_user_urls_social_disconnect(self):
+        url = reverse(
+            "user:disconnect",
+            kwargs={"provider": "google-oauth2", "association_id": 1},
+        )
+        resolver = resolve(url)
+        self.assertEqual("/user/disconnect/google-oauth2/1/", url)
+        self.assertEqual(
+            "tethys_portal.views.user.social_disconnect", resolver._func_path
+        )
+
+    def test_user_urls_social_refresh(self):
+        url = reverse("user:social_refresh", kwargs={"association_id": 1})
+        resolver = resolve(url)
+        self.assertEqual("/user/refresh-token/1/", url)
+        self.assertEqual(
+            "tethys_portal.views.user.refresh_social_token_endpoint",
+            resolver._func_path,
+        )
+
+    def test_user_social_urls_not_registered_without_social_django(self):
+        import tethys_portal.urls
+
+        try:
+            # Rebuild the URL list as if social-auth-app-django were missing
+            with social_django_not_installed():
+                reload(tethys_portal.urls)
+            clear_url_caches()
+
+            # Assert that the social routes are not available
+            with self.assertRaises(NoReverseMatch):
+                reverse("user:social_refresh", kwargs={"association_id": 1})
+            with self.assertRaises(NoReverseMatch):
+                reverse(
+                    "user:disconnect",
+                    kwargs={"provider": "google-oauth2", "association_id": 1},
+                )
+
+            # Assert that the non-social user URLs still work
+            self.assertEqual("/user/settings/", reverse("user:settings"))
+        finally:
+            # Put the normal URL list back for the other tests
+            reload(tethys_portal.urls)
+            clear_url_caches()
 
     def test_user_urls_delete(self):
         url = reverse("user:delete")
