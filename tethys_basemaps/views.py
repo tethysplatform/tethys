@@ -32,7 +32,7 @@ from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from tethys_apps.decorators import login_required
+from tethys_apps.decorators import login_required, mfa_exempt
 from tethys_apps.models import TethysApp
 from tethys_basemaps.capture_sources import BrowserOnlySource, source_tile_templates
 from tethys_basemaps.jobs import run_basemap_task
@@ -808,8 +808,8 @@ def capture_restart(request, capture_id):
     return _capture_response(capture, total)
 
 
-# csrf_exempt is used here because Dask workers don't get authenticated
-@csrf_exempt
+@mfa_exempt
+@csrf_exempt  # csrf_exempt is used here because Dask workers don't get authenticated
 @require_POST
 @sensitive_variables("templates", "headers")
 def capture_credentials(request):
@@ -840,6 +840,7 @@ def capture_credentials(request):
     return response
 
 
+@mfa_exempt
 @sensitive_variables("templates", "headers", "url")
 def capture_tile_proxy(request, z, x, y):
     """
@@ -914,6 +915,7 @@ def capture_tile_proxy(request, z, x, y):
     return response
 
 
+@mfa_exempt
 @csrf_exempt
 @require_POST
 def job_complete(request):
