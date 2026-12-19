@@ -28,6 +28,7 @@ from tethys_basemaps.models import (
     BasemapImageSource,
 )
 from tethys_basemaps.tasks import count_tiles
+from tethys_basemaps.utilities import refresh_processing_basemaps
 from tethys_gizmos.gizmo_options import MapView, MVView, MVDraw
 from tethys_portal.dependencies import vendor_static_dependencies
 from tethys_portal.optional_dependencies import has_module, optional_import
@@ -151,7 +152,7 @@ class BasemapImageAdmin(admin.ModelAdmin):
             )
             return
         try:
-            obj.start_generation(request.user, dask_scheduler)
+            obj.start_generation(request.user, request, dask_scheduler)
         except Exception:
             # Refresh the object from the database to get the latest status and error message set in start_generation
             obj.refresh_from_db()
@@ -200,6 +201,9 @@ class BasemapImageAdmin(admin.ModelAdmin):
                 "Basemap image uploads require the optional 'rasterio' and "
                 "'large_image_source_rasterio' packages. Install them to upload images.",
             )
+        refresh_processing_basemaps(
+            BasemapImage.objects.all(),
+        )
         return super().changelist_view(request, extra_context=extra_context)
 
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
@@ -332,6 +336,10 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             return [_format_secure_service_as_basemap(capture.secure_source)]
 
         return []
+
+    def changelist_view(self, request, extra_context=None):
+        refresh_processing_basemaps(BasemapCapture.objects.all())
+        return super().changelist_view(request, extra_context)
 
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         capture = self.get_object(request, object_id) if object_id else None

@@ -18,9 +18,9 @@ JOB_LABEL = "tethys_basemaps"
 
 
 class CloudpickledTask:
-    def __init__(self, func):
+    def __init__(self, func, name=None):
         self.func = func
-        self.__name__ = func.__name__  # Make sure the dask key remains readable
+        self.__name__ = name or func.__name__  # Make sure the dask key remains readable
 
     def __call__(self, *args, **kwargs):
         return self.func(*args, **kwargs)
@@ -44,6 +44,7 @@ def run_basemap_task(
     result_path,
     non_dask_result_handler,
     dask_scheduler=None,
+    notify=None,
     **kwargs,
 ):
     """
@@ -57,6 +58,7 @@ def run_basemap_task(
         return None
 
     import cloudpickle
+    import functools
     from tethys_compute.models import DaskJob
     from . import mbtiles_utilities, tasks
 
@@ -69,8 +71,12 @@ def run_basemap_task(
     )
     job.save()
 
+    task = CloudpickledTask(
+        functools.partial(tasks.run_and_notify, func, notify), name=func.__name__
+    )
+
     future = job.client.submit(
-        CloudpickledTask(func), *args, result_path=result_path, pure=False, **kwargs
+        task, *args, result_path=result_path, pure=False, **kwargs
     )
     job.execute(future)
     if job._status == "ERR":
@@ -126,7 +132,7 @@ def _fail_if_inline_run_died(record, job_type):
     record.refresh_from_db()
 
 
-def refresh_from_result_file(record, apply_result, job_type):
+def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
     """
     Applies the task's result file if it has appeared. Otherwise get the state of the dask
 
@@ -152,12 +158,14 @@ def refresh_from_result_file(record, apply_result, job_type):
         return
 
     # If the result file isn't ready, check the status of the task
-    job = record.job if record.job_id else None
-    if job is None:
+    if record.job_id is None:
         _fail_if_inline_run_died(record, job_type)
         return
 
-    state, error = _dask_task_state(job)
+    if not check_dask:
+        return
+
+    state, error = _dask_task_state(record.job)
     if state == "erred":
         message = f"The {job_type} job failed on the Dask worker." + (
             f"\n{error}" if error else ""

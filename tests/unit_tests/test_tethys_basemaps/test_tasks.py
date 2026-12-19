@@ -1527,3 +1527,68 @@ def test_warp_source_cancelled(tmp_path):
         tasks._warp_source({"path": str(source_path)}, str(out_path), str(cancel_path))
 
     assert not out_path.exists()
+
+
+@mock.patch("tethys_basemaps.tasks.notify_completion")
+def test_run_and_notify_func_runs(mock_notify):
+    def func():
+        return "done"
+
+    notify = {"url": "http://test.com/testing/", "token": "abc123"}
+
+    result = tasks.run_and_notify(func, notify=notify)
+    assert result == "done"
+    mock_notify.assert_called_once_with(notify)
+
+
+@mock.patch("tethys_basemaps.tasks.notify_completion")
+def test_run_and_notify_func_raises(mock_notify):
+    def func():
+        raise ValueError("error")
+
+    notify = {"url": "http://test.com/testing/", "token": "abc123"}
+
+    with pytest.raises(ValueError):
+        tasks.run_and_notify(func, notify=notify)
+
+    mock_notify.assert_called_once_with(notify)
+
+
+@mock.patch("tethys_basemaps.tasks.urllib.request.urlopen")
+def test_notify_completion_no_notify(mock_urlopen):
+    tasks.notify_completion(None)
+
+    mock_urlopen.assert_not_called()
+
+
+@mock.patch("tethys_basemaps.tasks.urllib.request.urlopen")
+def test_notify_completion_with_notify(mock_urlopen):
+    notify = {"url": "http://test.com/testing/", "token": "abc123"}
+    timeout = 23
+
+    tasks.notify_completion(notify, timeout=timeout)
+
+    mock_urlopen.assert_called_once()
+
+    args, kwargs = mock_urlopen.call_args
+    request = args[0]
+
+    assert request.full_url == notify["url"]
+    assert request.get_method() == "POST"
+    assert request.data == b""
+    assert request.get_header("Authorization") == "Bearer abc123"
+    assert kwargs["timeout"] == timeout
+
+    mock_urlopen.return_value.close.assert_called_once_with()
+
+
+@mock.patch("tethys_basemaps.tasks.traceback.print_exc")
+@mock.patch("tethys_basemaps.tasks.urllib.request.urlopen")
+def test_notify_completion_exception(mock_urlopen, mock_print_exc):
+    notify = {"url": "http://example.com/done/", "token": "abc123"}
+    mock_urlopen.side_effect = TimeoutError("Request timed out")
+
+    tasks.notify_completion(notify)
+
+    mock_urlopen.assert_called_once()
+    mock_print_exc.assert_called_once_with()

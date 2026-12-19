@@ -1,9 +1,10 @@
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 from django.contrib import admin
 from django.contrib import messages as django_messages
-from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import HttpResponseRedirect
 from django.test import override_settings
 from django.urls import reverse
 
@@ -14,7 +15,6 @@ from tethys_basemaps.admin import (
     BasemapCaptureAdmin,
     BasemapImageAdmin,
 )
-from tethys_basemaps.forms import BasemapImageSourceForm
 from tethys_basemaps.models import (
     BasemapCapture,
     BasemapImage,
@@ -22,6 +22,22 @@ from tethys_basemaps.models import (
     PortalBasemapSource,
 )
 from tethys_compute.models import DaskJob, DaskScheduler
+
+
+def make_request(post=None):
+    # A plain object, not a MagicMock: message_user uses getattr(request, "_basemap_note", None)
+    return SimpleNamespace(user="admin", POST=post or {})
+
+
+def make_image_form(
+    status=BasemapImage.StatusChoices.PENDING, dask_scheduler=None, pixels=0
+):
+    image = mock.MagicMock(pk=1, status=status)
+    image.get_largest_source_pixel_amount.return_value = pixels
+    form = mock.MagicMock(
+        instance=image, cleaned_data={"dask_scheduler": dask_scheduler}
+    )
+    return form, image
 
 
 @mock.patch("tethys_basemaps.admin.has_module", return_value=True)
@@ -207,158 +223,172 @@ def test_admin_basemap_image_change_processing(mock_check, admin_client, admin_u
     }
 
 
-@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
-@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
-@pytest.mark.django_db
-def test_admin_basemap_image_save_change_while_processing(mock_check, admin_client):
-    image = BasemapImage.objects.create(
-        name="Test Image", status=BasemapImage.StatusChoices.PROCESSING
-    )
-    source = BasemapImageSource.objects.create(
-        basemap=image, source_file="basemaps/images/original/test/test.png"
-    )
-    with mock.patch.object(BasemapImage, "start_generation"):
-        response = admin_client.post(
-            f"/admin/tethys_basemaps/basemapimage/{image.id}/change/",
-            {
-                "name": "Test Image",
-                "attribution": "",
-                "dask_scheduler": "",
-                "sources-TOTAL_FORMS": "1",
-                "sources-INITIAL_FORMS": "1",
-                "sources-MIN_NUM_FORMS": "1",
-                "sources-MAX_NUM_FORMS": "1000",
-                "sources-0-id": str(source.pk),
-                "sources-0-order": "0",
-                "sources-0-georeference": "",
-            },
-        )
-    assert response.status_code == 302
-    assert response["Location"] == reverse(
-        "admin:tethys_basemaps_basemapimage_change", args=[image.id]
-    )
+def test_basemap_image_admin_save_related_nothing_changed():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    form, image = make_image_form()
+
+    with mock.patch.object(image_admin, "_images_changes", return_value=False):
+        image_admin.save_related(make_request(), form, [], change=True)
+
+    image.start_generation.assert_not_called()
 
 
-@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
-@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
-@pytest.mark.django_db
-def test_admin_basemap_image_upload_starts_generation(
-    mock_check, admin_client, settings, tmp_path
-):
-    settings.MEDIA_ROOT = str(tmp_path)
+def test_basemap_image_admin_save_related_starts_generation():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    form, image = make_image_form()
 
-    def start_generation(image, user, dask_scheduler=None):
+    def start_generation(user, request, dask_scheduler):
         image.status = BasemapImage.StatusChoices.PROCESSING
 
-    with (
-        mock.patch.object(
-            BasemapImage,
-            "start_generation",
-            autospec=True,
-            side_effect=start_generation,
-        ) as mock_start,
-        mock.patch.object(
-            BasemapImageSourceForm,
-            "clean_source_file",
-            lambda form: form.cleaned_data["source_file"],
-        ),
-    ):
-        response = admin_client.post(
-            "/admin/tethys_basemaps/basemapimage/add/",
-            {
-                "name": "Test Image",
-                "dask_scheduler": "",
-                "sources-TOTAL_FORMS": "1",
-                "sources-INITIAL_FORMS": "0",
-                "sources-MIN_NUM_FORMS": "1",
-                "sources-MAX_NUM_FORMS": "1000",
-                "sources-0-source_file": SimpleUploadedFile("test.png", b"image bytes"),
-                "sources-0-order": "0",
-                "sources-0-georeference": "",
-            },
-            follow=True,
-        )
-    assert response.status_code == 200
-    mock_start.assert_called_once()
-    assert b"It is being processed." in response.content
+    image.start_generation.side_effect = start_generation
+
+    with mock.patch.object(image_admin, "_images_changes", return_value=True):
+        image_admin.save_related(request, form, [], change=False)
+
+    image.start_generation.assert_called_once_with("admin", request, None)
+    assert request._basemap_note == (
+        "It is being processed.",
+        django_messages.SUCCESS,
+    )
 
 
-@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
-@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
-@pytest.mark.django_db
-def test_admin_basemap_image_upload_generation_error(
-    mock_check, admin_client, settings, tmp_path
-):
-    settings.MEDIA_ROOT = str(tmp_path)
-    with (
-        mock.patch.object(
-            BasemapImage, "start_generation", side_effect=Exception("Test error")
-        ),
-        mock.patch.object(
-            BasemapImageSourceForm,
-            "clean_source_file",
-            lambda form: form.cleaned_data["source_file"],
-        ),
-    ):
-        response = admin_client.post(
-            "/admin/tethys_basemaps/basemapimage/add/",
-            {
-                "name": "Test Image",
-                "dask_scheduler": "",
-                "sources-TOTAL_FORMS": "1",
-                "sources-INITIAL_FORMS": "0",
-                "sources-MIN_NUM_FORMS": "1",
-                "sources-MAX_NUM_FORMS": "1000",
-                "sources-0-source_file": SimpleUploadedFile("test.png", b"image bytes"),
-                "sources-0-order": "0",
-                "sources-0-georeference": "",
-            },
-            follow=True,
-        )
-    assert response.status_code == 200
-    assert b"There was an error processing the uploaded image." in response.content
+@pytest.mark.parametrize(
+    "status",
+    [BasemapImage.StatusChoices.FAILED, BasemapImage.StatusChoices.CANCELLED],
+)
+def test_basemap_image_admin_save_related_restarts(status):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    form, image = make_image_form(status=status)
+
+    with mock.patch.object(image_admin, "_images_changes", return_value=False):
+        image_admin.save_related(make_request(), form, [], change=True)
+
+    image.start_generation.assert_called_once()
 
 
-@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
-@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
-@pytest.mark.django_db
-def test_admin_basemap_image_upload_too_large_without_dask(
-    mock_check, admin_client, settings, tmp_path
-):
-    settings.MEDIA_ROOT = str(tmp_path)
+def test_basemap_image_admin_save_related_too_large_without_dask(settings):
     settings.BASEMAP_INLINE_MAX_PIXELS = 100
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    form, image = make_image_form(pixels=101)
+
     with (
-        mock.patch.object(BasemapImage, "start_generation") as mock_start,
-        mock.patch.object(
-            BasemapImage, "get_largest_source_pixel_amount", return_value=101
-        ),
-        mock.patch.object(
-            BasemapImageSourceForm,
-            "clean_source_file",
-            lambda form: form.cleaned_data["source_file"],
-        ),
+        mock.patch.object(image_admin, "_images_changes", return_value=True),
+        mock.patch.object(BasemapImage, "objects") as mock_objects,
+        mock.patch.object(image_admin, "message_user") as mock_message,
     ):
-        response = admin_client.post(
-            "/admin/tethys_basemaps/basemapimage/add/",
-            {
-                "name": "Test Image",
-                "dask_scheduler": "",
-                "sources-TOTAL_FORMS": "1",
-                "sources-INITIAL_FORMS": "0",
-                "sources-MIN_NUM_FORMS": "1",
-                "sources-MAX_NUM_FORMS": "1000",
-                "sources-0-source_file": SimpleUploadedFile("test.png", b"image bytes"),
-                "sources-0-order": "0",
-                "sources-0-georeference": "",
-            },
-            follow=True,
-        )
-    assert response.status_code == 200
-    mock_start.assert_not_called()
-    assert b"The image is too large to build without Dask." in response.content
-    image = BasemapImage.objects.get(name="Test Image")
-    assert image.status == BasemapImage.StatusChoices.FAILED
-    assert image.error_message.startswith("This image is too large to build")
+        image_admin.save_related(make_request(), form, [], change=False)
+
+    image.start_generation.assert_not_called()
+    mock_objects.filter.assert_called_once_with(pk=image.pk)
+    update_kwargs = mock_objects.filter.return_value.update.call_args.kwargs
+    assert update_kwargs["status"] == BasemapImage.StatusChoices.FAILED
+    assert update_kwargs["error_message"].startswith("This image is too large to build")
+    assert "too large to build without Dask" in mock_message.call_args.args[1]
+    assert mock_message.call_args.kwargs["level"] == django_messages.ERROR
+
+
+def test_basemap_image_admin_save_related_too_large_with_dask(settings):
+    settings.BASEMAP_INLINE_MAX_PIXELS = 100
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    scheduler = mock.MagicMock()
+    form, image = make_image_form(pixels=101, dask_scheduler=scheduler)
+
+    with mock.patch.object(image_admin, "_images_changes", return_value=True):
+        image_admin.save_related(make_request(), form, [], change=False)
+
+    image.start_generation.assert_called_once()
+    assert image.start_generation.call_args.args[2] is scheduler
+
+
+def test_basemap_image_admin_save_related_generation_error():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    form, image = make_image_form()
+    image.start_generation.side_effect = Exception("Test error")
+
+    with (
+        mock.patch.object(image_admin, "_images_changes", return_value=True),
+        mock.patch.object(image_admin, "message_user") as mock_message,
+    ):
+        image_admin.save_related(make_request(), form, [], change=False)
+
+    image.refresh_from_db.assert_called_once()
+    assert "There was an error processing the uploaded image." in (
+        mock_message.call_args.args[1]
+    )
+    assert mock_message.call_args.kwargs["level"] == django_messages.ERROR
+
+
+def test_basemap_image_admin_stay_while_processing_redirects_to_change_page():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    image = mock.MagicMock(pk=1, status=BasemapImage.StatusChoices.PROCESSING)
+
+    response = image_admin._stay_while_processing(
+        make_request(), image, HttpResponseRedirect("/somewhere/")
+    )
+
+    assert response["Location"] == reverse(
+        "admin:tethys_basemaps_basemapimage_change", args=[1]
+    )
+
+
+def test_basemap_image_admin_stay_while_processing_add_another():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    image = mock.MagicMock(pk=1, status=BasemapImage.StatusChoices.PROCESSING)
+
+    response = image_admin._stay_while_processing(
+        make_request({"_addanother": "1"}), image, HttpResponseRedirect("/somewhere/")
+    )
+
+    assert response["Location"] == "/somewhere/"
+
+
+def test_basemap_image_admin_stay_while_processing_not_processing():
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    image = mock.MagicMock(pk=1, status=BasemapImage.StatusChoices.READY)
+
+    response = image_admin._stay_while_processing(
+        make_request(), image, HttpResponseRedirect("/somewhere/")
+    )
+
+    assert response["Location"] == "/somewhere/"
+
+
+@mock.patch.object(admin.ModelAdmin, "message_user")
+def test_basemap_image_admin_message_user_adds_note(mock_super_message):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    request._basemap_note = ("It is being processed.", django_messages.SUCCESS)
+
+    image_admin.message_user(request, "Added.", level=django_messages.SUCCESS)
+
+    _, message, level = mock_super_message.call_args.args
+    assert str(message) == "Added. It is being processed."
+    assert level == django_messages.SUCCESS
+
+
+@mock.patch.object(admin.ModelAdmin, "message_user")
+def test_basemap_image_admin_message_user_without_note(mock_super_message):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+
+    image_admin.message_user(make_request(), "Hello", level=django_messages.INFO)
+
+    _, message, level = mock_super_message.call_args.args
+    assert message == "Hello"
+    assert level == django_messages.INFO
+
+
+@mock.patch.object(admin.ModelAdmin, "message_user")
+def test_basemap_image_admin_message_user_note_ignored_for_errors(mock_super_message):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    request._basemap_note = ("It is being processed.", django_messages.SUCCESS)
+
+    image_admin.message_user(request, "Failed.", level=django_messages.ERROR)
+
+    _, message, level = mock_super_message.call_args.args
+    assert message == "Failed."
+    assert level == django_messages.ERROR
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
@@ -525,6 +555,34 @@ def test_tethys_app_basemaps_admin_save_related():
     app_admin.save_related(None, form, [], True)
 
     assert list(app.portal_basemaps.values_list("name", flat=True)) == ["Test Source"]
+
+
+@mock.patch.object(BasemapImageAdmin, "_stay_while_processing")
+@mock.patch.object(admin.ModelAdmin, "response_add")
+def test_basemap_image_admin_response_add(mock_super_response, mock_stay):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    image = mock.MagicMock()
+
+    result = image_admin.response_add(request, image)
+
+    mock_super_response.assert_called_once_with(request, image, None)
+    mock_stay.assert_called_once_with(request, image, mock_super_response.return_value)
+    assert result is mock_stay.return_value
+
+
+@mock.patch.object(BasemapImageAdmin, "_stay_while_processing")
+@mock.patch.object(admin.ModelAdmin, "response_change")
+def test_basemap_image_admin_response_change(mock_super_response, mock_stay):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    request = make_request()
+    image = mock.MagicMock()
+
+    result = image_admin.response_change(request, image)
+
+    mock_super_response.assert_called_once_with(request, image)
+    mock_stay.assert_called_once_with(request, image, mock_super_response.return_value)
+    assert result is mock_stay.return_value
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
