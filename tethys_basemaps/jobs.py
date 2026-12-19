@@ -158,15 +158,14 @@ def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
         return
 
     # If the result file isn't ready, check the status of the task
-    job = record.job if record.job_id else None
-    if job is None:
+    if record.job_id is None:
         _fail_if_inline_run_died(record, job_type)
         return
 
     if not check_dask:
         return
 
-    state, error = _dask_task_state(job)
+    state, error = _dask_task_state(record.job)
     if state == "erred":
         message = f"The {job_type} job failed on the Dask worker." + (
             f"\n{error}" if error else ""
