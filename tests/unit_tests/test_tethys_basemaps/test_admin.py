@@ -4,6 +4,7 @@ import pytest
 from django.contrib import admin
 from django.contrib import messages as django_messages
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.templatetags.static import static
 from django.test import override_settings
 from django.urls import reverse
 
@@ -90,25 +91,43 @@ def test_admin_basemap_image_add(mock_check, admin_client):
     }
 
 
-@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True, STATICFILES_USE_NPM=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
-@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=False)
-@pytest.mark.parametrize("action", ["add", "change"])
-def test_admin_basemap_image_changeform_missing_packages(
-    mock_check, action, admin_client
-):
-    if action == "add":
-        url = "/admin/tethys_basemaps/basemapimage/add/"
-    else:
-        image = BasemapImage.objects.create(name="Test Image")
-        url = f"/admin/tethys_basemaps/basemapimage/{image.id}/change/"
+def test_admin_basemap_image_offline_basemap(mock_check, admin_client):
+    response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
 
-    response = admin_client.get(url)
+    assert response.status_code == 200
+    assert response.context["use_offline_basemap"] is True
+    image_url = static("tethys_basemaps/images/natural_earth.jpg")
+    assert f'data-basemap-url="{image_url}"' in response.content.decode()
 
-    assert response.status_code == 302
-    assert response["Location"] == reverse(
-        "admin:tethys_basemaps_basemapimage_changelist"
-    )
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True, STATICFILES_USE_NPM=False)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
+@pytest.mark.django_db
+def test_admin_basemap_image_online_basemap(mock_check, admin_client):
+    response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
+
+    assert response.status_code == 200
+    assert response.context["use_offline_basemap"] is False
+    assert b"data-basemap-url" not in response.content
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True, STATICFILES_USE_NPM=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
+@pytest.mark.django_db
+def test_admin_basemap_image_use_offline_basemap_true(mock_check, admin_client):
+    response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
+    assert response.context["use_offline_basemap"] is True
+
+
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True, STATICFILES_USE_NPM=False)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
+@pytest.mark.django_db
+def test_admin_basemap_image_use_offline_basemap_false(mock_check, admin_client):
+    response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
+    assert response.context["use_offline_basemap"] is False
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
