@@ -20,6 +20,7 @@ import uuid
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.files.storage import default_storage
+from django.db import transaction
 from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
@@ -28,6 +29,7 @@ from django.http import (
     JsonResponse,
 )
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -35,13 +37,14 @@ from django.views.decorators.http import require_POST
 from tethys_apps.decorators import login_required, mfa_exempt
 from tethys_apps.models import TethysApp
 from tethys_basemaps.capture_sources import BrowserOnlySource, source_tile_templates
-from tethys_basemaps.jobs import run_basemap_task
+from tethys_basemaps.jobs import _mark_basemap_as_failed, run_basemap_task
 from tethys_basemaps.models import (
     PortalBasemap,
     PortalBasemapSource,
     BasemapCapture,
     BasemapImage,
     BasemapImageSource,
+    create_new_run_id,
     remove_files,
 )
 from tethys_basemaps.permissions import (
@@ -479,13 +482,13 @@ def capture_upload(request):
         )
     except Exception as e:
         log.exception("Basemap capture %s failed to build", capture.pk)
-        BasemapCapture.objects.filter(pk=capture.pk).update(
-            status=BasemapCapture.StatusChoices.FAILED, error_message=str(e)
-        )
+        _mark_basemap_as_failed(capture, str(e))
         job = None
 
     if job:
-        BasemapCapture.objects.filter(pk=capture.pk).update(job=job)
+        BasemapCapture.objects.filter(pk=capture.pk, run_id=capture.run_id).update(
+            job=job
+        )
     capture.refresh_from_db()
     return _capture_response(capture, len(entries))
 
@@ -692,13 +695,13 @@ def _submit_server_download(capture, source, request, resume=False):
         )
     except Exception as e:
         log.exception("Could not start server download for capture %s", capture.pk)
-        BasemapCapture.objects.filter(pk=capture.pk).update(
-            status=BasemapCapture.StatusChoices.FAILED, error_message=str(e)
-        )
+        _mark_basemap_as_failed(capture, str(e))
         job = None
 
     if job:
-        BasemapCapture.objects.filter(pk=capture.pk).update(job=job)
+        BasemapCapture.objects.filter(pk=capture.pk, run_id=capture.run_id).update(
+            job=job
+        )
     capture.refresh_from_db()
 
 
@@ -772,32 +775,35 @@ def capture_restart(request, capture_id):
     except (BrowserOnlySource, ValueError) as e:
         return HttpResponseBadRequest(str(e))
 
-    resume = capture.can_resume()
-    fields = {
-        "status": BasemapCapture.StatusChoices.PROCESSING,
-        "error_message": "",
-        "job": None,
-    }
-    if not resume:
-        # A fresh run gets its own files: a cancelled task may still be shutting down,
-        # and one cancelled while queued never removes its cancel flag.
-        fields["mbtiles_file"] = capture.unique_output_name(capture.name)
+    with transaction.atomic():
+        current = BasemapCapture.objects.select_for_update().get(pk=capture.pk)
+        if current.status != capture.status or current.run_id != capture.run_id:
+            return JsonResponse(
+                {
+                    "error": "The capture changed while restarting. Refresh and try again."
+                },
+                status=409,
+            )
+        resume = capture.can_resume()
+        fields = {
+            "run_id": create_new_run_id(),
+            "status": BasemapCapture.StatusChoices.PROCESSING,
+            "error_message": "",
+            "job": None,
+            "updated_at": timezone.now(),
+        }
+        if resume:
+            remove_files(
+                capture.result_path, capture.progress_path, capture.cancel_path
+            )
+        else:
+            # A fresh run gets its own files: a cancelled task may still be shutting down,
+            # and one cancelled while queued never removes its cancel flag.
+            fields["mbtiles_file"] = capture.unique_output_name(capture.name)
 
-    # Only claim it if it's still in the state we checked: if there is more than one restart,
-    # the database lets just one of these updates match, and the other gets a 409
-    claimed = BasemapCapture.objects.filter(
-        pk=capture.pk, status=capture.status
-    ).update(**fields)
-    if not claimed:
-        return JsonResponse(
-            {"error": "The capture changed while restarting. Refresh and try again."},
-            status=409,
-        )
+        BasemapCapture.objects.filter(pk=capture.pk).update(**fields)
 
     capture.refresh_from_db()
-    if resume:
-        # Clear out any left over files from the last run before starting a new one
-        remove_files(capture.result_path, capture.progress_path, capture.cancel_path)
     _submit_server_download(capture, source, request, resume=resume)
 
     total = count_tiles(

@@ -112,6 +112,26 @@ def _dask_task_state(job):
         client.close()
 
 
+def _mark_basemap_as_failed(basemap, message):
+    """
+    Set the run this basemap was loaded with as failed.
+
+    Returns:
+        bool: True if it was marked as failed, False if that run had already finished,
+            been cancelled, or been replaced by a new one.
+    """
+    from django.db import transaction
+
+    model = type(basemap)
+    with transaction.atomic():
+        model.objects.select_for_update().get(pk=basemap.pk)
+        updated = model.objects.filter(
+            pk=basemap.pk, status="processing", run_id=basemap.run_id
+        ).update(status="failed", error_message=message)
+    basemap.refresh_from_db()
+    return bool(updated)
+
+
 def _fail_if_inline_run_died(record, job_type):
     """
     Mark an inline run as failed once it has exceeded the time limit.
@@ -124,12 +144,11 @@ def _fail_if_inline_run_died(record, job_type):
         return
     if (timezone.now() - record.updated_at).total_seconds() < limit:
         return
-    type(record).objects.filter(pk=record.pk, status="processing").update(
-        status="failed",
-        error_message=f"The {job_type} stopped before it finished, probably because the web "
+    _mark_basemap_as_failed(
+        record,
+        f"The {job_type} stopped before it finished, probably because the web "
         "server timed out or ran out of memory. Choose a Dask scheduler and try again.",
     )
-    record.refresh_from_db()
 
 
 def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
@@ -148,10 +167,14 @@ def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
         except (TypeError, FileNotFoundError):
             # No result file found
             return False
+        run_id = record.run_id
         apply_result(result)
         # Delete the result and progress files after applying the result
-        delete_safely(path)
-        delete_safely(progress_path)
+        if (
+            record.run_id == run_id
+        ):  # Only delete the files if the run_id hasn't changed since we started applying the result
+            delete_safely(path)
+            delete_safely(progress_path)
         return True
 
     if apply_if_ready():
@@ -182,12 +205,9 @@ def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
     else:
         return  # Task is still running or is in the queue, or can't reach the scheduler right now
 
-    # Mark the record as failed if it's still processing, and get rid of the progress file.
-    type(record).objects.filter(pk=record.pk, status="processing").update(
-        status="failed", error_message=message
-    )
-    delete_safely(progress_path)
-    record.refresh_from_db()
+    # Mark the run as failed if it's still processing, and get rid of the progress file.
+    if _mark_basemap_as_failed(record, message):
+        delete_safely(progress_path)
 
 
 def cancel_dask_task(job):
