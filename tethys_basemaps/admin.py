@@ -41,17 +41,6 @@ JSONEditorWidget = optional_import(
 )
 
 
-def _get_openlayers_url(url_type):
-    """Return the OpenLayers "css" or "js" URL, in whatever form the ModelAdmin Media class needs."""
-    url = OPENLAYERS.get_custom_version_url(
-        url_type=url_type, version=OPENLAYERS.version
-    )
-    if OPENLAYERS.use_cdn:
-        return url
-    # If not using the CDN, get rid of the leading "/" to add the static URL prefix
-    return url.lstrip("/")
-
-
 def _format_secure_service_as_basemap(service):
     """Format a SecureMapService as a basemap entry for a MapView gizmo."""
     return {
@@ -105,8 +94,9 @@ class BasemapImageAdmin(admin.ModelAdmin):
     readonly_fields = ("status", "error_message")
 
     class Media:
-        css = {"all": (_get_openlayers_url("css"),)}
-        js = (_get_openlayers_url("js"),)
+        # Remove leading "/" for static file paths when not using the CDN (offline mode)
+        css = {"all": (OPENLAYERS.css_url.lstrip("/"),)}
+        js = (OPENLAYERS.js_url.lstrip("/"),)
 
     def _check_for_imagery_packages(self):
         return has_module("rasterio") and has_module("large_image_source_rasterio")

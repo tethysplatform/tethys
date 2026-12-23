@@ -16,7 +16,6 @@ from tethys_basemaps.admin import (
     OPENLAYERS,
     BasemapCaptureAdmin,
     BasemapImageAdmin,
-    _get_openlayers_url,
 )
 from tethys_basemaps.forms import BasemapImageSourceForm
 from tethys_basemaps.models import (
@@ -92,51 +91,6 @@ def test_admin_basemap_image_add(mock_check, admin_client):
         "tile_url": None,
         "bounds": None,
     }
-
-
-@override_settings(STATICFILES_USE_NPM=True, STATIC_URL="/static/")
-def test_openlayers_media_local():
-    media = str(
-        forms.Media(
-            css={"all": (_get_openlayers_url("css"),)},
-            js=(_get_openlayers_url("js"),),
-        )
-    )
-
-    assert 'href="/static/openlayers-dist/ol.css"' in media
-    assert 'src="/static/openlayers-dist/ol.js"' in media
-
-
-@override_settings(STATICFILES_USE_NPM=True, STATIC_URL="/custom/prefix/static/")
-def test_openlayers_media_local_custom_static_url():
-    media = str(
-        forms.Media(
-            css={"all": (_get_openlayers_url("css"),)},
-            js=(_get_openlayers_url("js"),),
-        )
-    )
-
-    assert 'href="/custom/prefix/static/openlayers-dist/ol.css"' in media
-    assert 'src="/custom/prefix/static/openlayers-dist/ol.js"' in media
-
-
-@override_settings(STATICFILES_USE_NPM=False, STATIC_URL="/custom/prefix/static/")
-def test_openlayers_media_cdn():
-    media = str(
-        forms.Media(
-            css={"all": (_get_openlayers_url("css"),)},
-            js=(_get_openlayers_url("js"),),
-        )
-    )
-
-    cdn_url = f"https://cdn.jsdelivr.net/npm/openlayers-dist@{OPENLAYERS.version}"
-    assert f'href="{cdn_url}/ol.css"' in media
-    assert f'src="{cdn_url}/ol.js"' in media
-
-
-def test_basemap_image_admin_media_uses_openlayers_urls():
-    assert BasemapImageAdmin.Media.css == {"all": (_get_openlayers_url("css"),)}
-    assert BasemapImageAdmin.Media.js == (_get_openlayers_url("js"),)
 
 
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True, STATICFILES_USE_NPM=True)
