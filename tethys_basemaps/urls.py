@@ -47,4 +47,5 @@ urlpatterns = [
         name="capture_tile",
     ),
     path("<int:basemap_id>/status/", views.basemap_status, name="basemap_status"),
+    path("jobs/complete/", views.job_complete, name="job_complete"),
 ]

@@ -40,6 +40,12 @@ def remove_files(*paths):
             os.remove(path)
 
 
+def create_new_run_id():
+    import uuid
+
+    return uuid.uuid4().hex
+
+
 class PortalBasemap(models.Model):
     name = models.CharField(max_length=255, unique=True)
     attribution = models.CharField(max_length=255, blank=True, null=True)
@@ -118,6 +124,7 @@ class BasemapImage(PortalBasemap):
         blank=True,
         default="",
     )
+    run_id = models.CharField(max_length=32, default=create_new_run_id, editable=False)
 
     # The generated COG file for the basemap image. (this is the cog that is being served even if a new one is being generated)
     generated_file = models.FileField(
@@ -206,17 +213,20 @@ class BasemapImage(PortalBasemap):
 
         return {"XYZ": options}
 
-    def refresh_status(self):
+    def refresh_status(self, check_dask=True):
         """Apply the generation job's result once it's available"""
         if self.status == self.StatusChoices.PROCESSING:
-            refresh_from_result_file(self, self.apply_generation_result, "generation")
+            refresh_from_result_file(
+                self, self.apply_generation_result, "generation", check_dask
+            )
         return self.status
 
-    def start_generation(self, user, dask_scheduler=None):
+    def start_generation(self, user, request=None, dask_scheduler=None):
         """Build the mosaic COG from this basemap's images."""
         from django.core.files.storage import default_storage
-        from .jobs import run_basemap_task
+        from .jobs import _mark_basemap_as_failed, run_basemap_task
         from .tasks import build_cog
+        from .tokens import build_completion_details
 
         with transaction.atomic():
             target = BasemapImage.objects.select_for_update().get(pk=self.pk)
@@ -238,12 +248,14 @@ class BasemapImage(PortalBasemap):
                 raise ValueError(f'Add at least one image to "{self.name}".')
             output_name = self.unique_output_name()
             self.run_file = output_name
+            self.run_id = create_new_run_id()
             self.status = self.StatusChoices.PROCESSING
             self.error_message = ""
             self.job = None
             self.save(
                 update_fields=[
                     "run_file",
+                    "run_id",
                     "status",
                     "error_message",
                     "job",
@@ -262,16 +274,17 @@ class BasemapImage(PortalBasemap):
                 result_path=self.result_path,
                 non_dask_result_handler=self.apply_generation_result,
                 dask_scheduler=dask_scheduler,
+                notify=(
+                    build_completion_details(self, request) if dask_scheduler else None
+                ),
                 cancel_path=self.cancel_path,
             )
         except Exception as e:
-            BasemapImage.objects.filter(pk=self.pk).update(
-                status=self.StatusChoices.FAILED, error_message=str(e)
-            )
+            _mark_basemap_as_failed(self, str(e))
             raise
 
         if job:
-            BasemapImage.objects.filter(pk=self.pk).update(job=job)
+            BasemapImage.objects.filter(pk=self.pk, run_id=self.run_id).update(job=job)
         self.refresh_from_db()
 
     def apply_generation_result(self, result):
@@ -301,18 +314,22 @@ class BasemapImage(PortalBasemap):
                 "status": self.StatusChoices.READY,
                 "error_message": "",
             }
-        updated = BasemapImage.objects.filter(
-            pk=self.pk, status=self.StatusChoices.PROCESSING
-        ).update(**fields)
-        if updated and result.get("ok"):
-            # Remember each georeferenced source's own coordinate system
-            for source_id, epsg in (result.get("source_epsgs") or {}).items():
-                if epsg:
-                    BasemapImageSource.objects.filter(
-                        pk=source_id, basemap=self, georeference_epsg__isnull=True
-                    ).update(georeference_epsg=epsg)
-            new_cog = result["output_path"]
-            transaction.on_commit(lambda: self._remove_old_cogs(keep=new_cog))
+        with transaction.atomic():
+            BasemapImage.objects.select_for_update().get(pk=self.pk)
+            updated = BasemapImage.objects.filter(
+                pk=self.pk,
+                status=self.StatusChoices.PROCESSING,
+                run_id=self.run_id,
+            ).update(**fields)
+            if updated and result.get("ok"):
+                # Remember each georeferenced source's own coordinate system
+                for source_id, epsg in (result.get("source_epsgs") or {}).items():
+                    if epsg:
+                        BasemapImageSource.objects.filter(
+                            pk=source_id, basemap=self, georeference_epsg__isnull=True
+                        ).update(georeference_epsg=epsg)
+                new_cog = result["output_path"]
+                transaction.on_commit(lambda: self._remove_old_cogs(keep=new_cog))
         self.refresh_from_db()
 
     def _remove_old_cogs(self, keep):
@@ -345,12 +362,16 @@ class BasemapImage(PortalBasemap):
             return False
 
         message = f"Cancelled by {user}." if user else "Cancelled."
-        updated = BasemapImage.objects.filter(
-            pk=self.pk, status=self.StatusChoices.PROCESSING
-        ).update(status=self.StatusChoices.CANCELLED, error_message=message)
-        if not updated:
-            self.refresh_from_db()
-            return False
+        with transaction.atomic():
+            BasemapImage.objects.select_for_update().get(pk=self.pk)
+            updated = BasemapImage.objects.filter(
+                pk=self.pk,
+                status=self.StatusChoices.PROCESSING,
+                run_id=self.run_id,
+            ).update(status=self.StatusChoices.CANCELLED, error_message=message)
+            if not updated:
+                self.refresh_from_db()
+                return False
 
         self._stop_run()
         self.refresh_from_db()
@@ -479,6 +500,7 @@ class BasemapCapture(PortalBasemap):
     max_requests_per_second = models.IntegerField(null=True, blank=True)
     downloaded_on_server = models.BooleanField(default=False)
     area_drawn = models.BooleanField(default=False)
+    run_id = models.CharField(max_length=32, default=create_new_run_id, editable=False)
     skip_proxy = models.BooleanField(
         default=False,
         verbose_name="Downloaded directly",
@@ -544,21 +566,35 @@ class BasemapCapture(PortalBasemap):
     def apply_build_result(self, result):
         """Apply the result of a build job to this capture. Result comes from the worker"""
         if result.get("ok"):
-            self.mbtiles_file.name = os.path.relpath(
-                result["output_path"], settings.MEDIA_ROOT
-            )
-            self.tile_format = result["tile_format"]
-            self.status = self.StatusChoices.READY
-            self.error_message = ""
+            fields = {
+                "mbtiles_file": os.path.relpath(
+                    result["output_path"], settings.MEDIA_ROOT
+                ),
+                "tile_format": result["tile_format"],
+                "status": self.StatusChoices.READY,
+                "error_message": "",
+            }
         else:
-            self.status = self.StatusChoices.FAILED
-            self.error_message = result.get("error", "Unknown error")
-        self.save()
+            fields = {
+                "status": self.StatusChoices.FAILED,
+                "error_message": result.get("error", "Unknown error"),
+            }
 
-    def refresh_status(self):
+        with transaction.atomic():
+            BasemapCapture.objects.select_for_update().get(pk=self.pk)
+            BasemapCapture.objects.filter(
+                pk=self.pk,
+                status=self.StatusChoices.PROCESSING,
+                run_id=self.run_id,
+            ).update(**fields)
+        self.refresh_from_db()
+
+    def refresh_status(self, check_dask=True):
         """Apply the build job's result once it's available, and return the status."""
         if self.status == self.StatusChoices.PROCESSING:
-            refresh_from_result_file(self, self.apply_build_result, "capture")
+            refresh_from_result_file(
+                self, self.apply_build_result, "capture", check_dask
+            )
         return self.status
 
     def cancel(self, user=None):
@@ -576,9 +612,13 @@ class BasemapCapture(PortalBasemap):
         # Mark it first, so a result the task writes from here on is never applied.
         # The status filter makes this a no-op if the capture finished just now.
         message = f"Cancelled by {user}." if user else "Cancelled."
-        updated = BasemapCapture.objects.filter(
-            pk=self.pk, status=self.StatusChoices.PROCESSING
-        ).update(status=self.StatusChoices.CANCELLED, error_message=message)
+        with transaction.atomic():
+            BasemapCapture.objects.select_for_update().get(pk=self.pk)
+            updated = BasemapCapture.objects.filter(
+                pk=self.pk,
+                status=self.StatusChoices.PROCESSING,
+                run_id=self.run_id,
+            ).update(status=self.StatusChoices.CANCELLED, error_message=message)
         if not updated:
             self.refresh_from_db()
             return False

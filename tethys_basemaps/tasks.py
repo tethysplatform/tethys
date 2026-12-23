@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 from urllib.parse import parse_qsl, urlsplit
+import urllib.request
 import warnings
 
 from tethys_basemaps import mbtiles_utilities as mbtiles
@@ -120,6 +121,33 @@ def _scrub(text, url, secrets=()):
         if value and len(value) >= 8:
             text = text.replace(value, "***")
     return text
+
+
+def notify_completion(notify, timeout=10):
+    """
+    Tell Tethys this task has finished so it applies the result file now.
+    Best effort: Tethys also checks for the result file whenever the basemap is viewed.
+    """
+    if not notify:
+        return
+    try:
+        request = urllib.request.Request(
+            notify["url"],
+            data=b"",
+            method="POST",
+            headers={"Authorization": f"Bearer {notify['token']}"},
+        )
+        urllib.request.urlopen(request, timeout=timeout).close()
+    except Exception:
+        traceback.print_exc()
+
+
+def run_and_notify(func, notify, *args, **kwargs):
+    """Run a basemap task, then report that it finished, even if it raised."""
+    try:
+        return func(*args, **kwargs)
+    finally:
+        notify_completion(notify)
 
 
 def _form_error_result(id_key, record_id, exc):

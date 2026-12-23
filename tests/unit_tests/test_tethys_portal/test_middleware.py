@@ -10,6 +10,7 @@ from tethys_portal.middleware import (
     is_identity_in_use,
 )
 from django.core.exceptions import PermissionDenied
+from django.urls import Resolver404
 
 
 # Replaces social-auth-core version 5 NotAllowedToDisconnect
@@ -1000,6 +1001,97 @@ class TethysPortalMiddlewareTests(unittest.TestCase):
 
         # required for all users
         mock_redirect.assert_called_once_with("mfa_home")
+
+    @mock.patch("tethys_portal.middleware.resolve")
+    @mock.patch("tethys_portal.middleware.redirect")
+    @mock.patch("tethys_portal.middleware.has_mfa")
+    @mock.patch("tethys_portal.middleware.settings")
+    def test_mfa_required_exempt_view(
+        self, mock_settings, mock_has_mfa, mock_redirect, mock_resolve
+    ):
+        def exempt_view(request):
+            pass
+
+        exempt_view.mfa_exempt = True
+
+        mock_settings.MFA_REQUIRED = True
+        mock_settings.SSO_MFA_REQUIRED = True
+        mock_settings.ADMIN_MFA_REQUIRED = True
+        mock_has_mfa.return_value = False
+        mock_resolve.return_value = mock.MagicMock(func=exempt_view)
+        mock_get_response = mock.MagicMock()
+        mock_request = self.mock_request_with_user(path="/basemaps/job-complete/")
+
+        ret = TethysMfaRequiredMiddleware(mock_get_response)(mock_request)
+
+        mock_resolve.assert_called_once_with(
+            mock_request.path_info, mock_request.urlconf
+        )
+        mock_has_mfa.assert_not_called()
+        mock_redirect.assert_not_called()
+        mock_get_response.assert_called_once_with(mock_request)
+        self.assertEqual(mock_get_response.return_value, ret)
+
+    @mock.patch("tethys_portal.middleware.resolve")
+    @mock.patch("tethys_portal.middleware.redirect")
+    @mock.patch("tethys_portal.middleware.has_mfa")
+    @mock.patch("tethys_portal.middleware.settings")
+    def test_mfa_required_non_exempt_view(
+        self, mock_settings, mock_has_mfa, mock_redirect, mock_resolve
+    ):
+        def normal_view(request):
+            pass
+
+        mock_settings.MFA_REQUIRED = True
+        mock_settings.SSO_MFA_REQUIRED = True
+        mock_settings.ADMIN_MFA_REQUIRED = True
+        mock_has_mfa.return_value = False
+        mock_resolve.return_value = mock.MagicMock(func=normal_view)
+        mock_get_response = mock.MagicMock()
+        mock_request = self.mock_request_with_user(path="/basemaps/1/status/")
+
+        TethysMfaRequiredMiddleware(mock_get_response)(mock_request)
+
+        mock_redirect.assert_called_once_with("mfa_home")
+        mock_get_response.assert_not_called()
+
+    @mock.patch("tethys_portal.middleware.resolve")
+    @mock.patch("tethys_portal.middleware.redirect")
+    @mock.patch("tethys_portal.middleware.has_mfa")
+    @mock.patch("tethys_portal.middleware.settings")
+    def test_mfa_required_unresolved_path(
+        self, mock_settings, mock_has_mfa, mock_redirect, mock_resolve
+    ):
+        mock_settings.MFA_REQUIRED = True
+        mock_settings.SSO_MFA_REQUIRED = True
+        mock_settings.ADMIN_MFA_REQUIRED = True
+        mock_has_mfa.return_value = False
+        mock_resolve.side_effect = Resolver404
+        mock_get_response = mock.MagicMock()
+        mock_request = self.mock_request_with_user(path="/no/such/page/")
+
+        TethysMfaRequiredMiddleware(mock_get_response)(mock_request)
+
+        mock_redirect.assert_called_once_with("mfa_home")
+
+    @mock.patch("tethys_portal.middleware.resolve")
+    @mock.patch("tethys_portal.middleware.redirect")
+    @mock.patch("tethys_portal.middleware.has_mfa")
+    @mock.patch("tethys_portal.middleware.settings")
+    def test_mfa_not_required_no_mfa_required(
+        self, mock_settings, mock_has_mfa, mock_redirect, mock_resolve
+    ):
+        mock_settings.MFA_REQUIRED = False
+        mock_settings.SSO_MFA_REQUIRED = False
+        mock_settings.ADMIN_MFA_REQUIRED = False
+        mock_get_response = mock.MagicMock()
+        mock_request = self.mock_request_with_user()
+
+        TethysMfaRequiredMiddleware(mock_get_response)(mock_request)
+
+        mock_resolve.assert_not_called()
+        mock_redirect.assert_not_called()
+        mock_get_response.assert_called_once_with(mock_request)
 
     def test_oauth_required_init(self):
         mock_get_response = mock.MagicMock()

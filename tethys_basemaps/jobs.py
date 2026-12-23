@@ -18,9 +18,9 @@ JOB_LABEL = "tethys_basemaps"
 
 
 class CloudpickledTask:
-    def __init__(self, func):
+    def __init__(self, func, name=None):
         self.func = func
-        self.__name__ = func.__name__  # Make sure the dask key remains readable
+        self.__name__ = name or func.__name__  # Make sure the dask key remains readable
 
     def __call__(self, *args, **kwargs):
         return self.func(*args, **kwargs)
@@ -44,6 +44,7 @@ def run_basemap_task(
     result_path,
     non_dask_result_handler,
     dask_scheduler=None,
+    notify=None,
     **kwargs,
 ):
     """
@@ -57,6 +58,7 @@ def run_basemap_task(
         return None
 
     import cloudpickle
+    import functools
     from tethys_compute.models import DaskJob
     from . import mbtiles_utilities, tasks
 
@@ -69,8 +71,12 @@ def run_basemap_task(
     )
     job.save()
 
+    task = CloudpickledTask(
+        functools.partial(tasks.run_and_notify, func, notify), name=func.__name__
+    )
+
     future = job.client.submit(
-        CloudpickledTask(func), *args, result_path=result_path, pure=False, **kwargs
+        task, *args, result_path=result_path, pure=False, **kwargs
     )
     job.execute(future)
     if job._status == "ERR":
@@ -106,6 +112,26 @@ def _dask_task_state(job):
         client.close()
 
 
+def _mark_basemap_as_failed(basemap, message):
+    """
+    Set the run this basemap was loaded with as failed.
+
+    Returns:
+        bool: True if it was marked as failed, False if that run had already finished,
+            been cancelled, or been replaced by a new one.
+    """
+    from django.db import transaction
+
+    model = type(basemap)
+    with transaction.atomic():
+        model.objects.select_for_update().get(pk=basemap.pk)
+        updated = model.objects.filter(
+            pk=basemap.pk, status="processing", run_id=basemap.run_id
+        ).update(status="failed", error_message=message)
+    basemap.refresh_from_db()
+    return bool(updated)
+
+
 def _fail_if_inline_run_died(record, job_type):
     """
     Mark an inline run as failed once it has exceeded the time limit.
@@ -118,15 +144,14 @@ def _fail_if_inline_run_died(record, job_type):
         return
     if (timezone.now() - record.updated_at).total_seconds() < limit:
         return
-    type(record).objects.filter(pk=record.pk, status="processing").update(
-        status="failed",
-        error_message=f"The {job_type} stopped before it finished, probably because the web "
+    _mark_basemap_as_failed(
+        record,
+        f"The {job_type} stopped before it finished, probably because the web "
         "server timed out or ran out of memory. Choose a Dask scheduler and try again.",
     )
-    record.refresh_from_db()
 
 
-def refresh_from_result_file(record, apply_result, job_type):
+def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
     """
     Applies the task's result file if it has appeared. Otherwise get the state of the dask
 
@@ -142,22 +167,28 @@ def refresh_from_result_file(record, apply_result, job_type):
         except (TypeError, FileNotFoundError):
             # No result file found
             return False
+        run_id = record.run_id
         apply_result(result)
         # Delete the result and progress files after applying the result
-        delete_safely(path)
-        delete_safely(progress_path)
+        if (
+            record.run_id == run_id
+        ):  # Only delete the files if the run_id hasn't changed since we started applying the result
+            delete_safely(path)
+            delete_safely(progress_path)
         return True
 
     if apply_if_ready():
         return
 
     # If the result file isn't ready, check the status of the task
-    job = record.job if record.job_id else None
-    if job is None:
+    if record.job_id is None:
         _fail_if_inline_run_died(record, job_type)
         return
 
-    state, error = _dask_task_state(job)
+    if not check_dask:
+        return
+
+    state, error = _dask_task_state(record.job)
     if state == "erred":
         message = f"The {job_type} job failed on the Dask worker." + (
             f"\n{error}" if error else ""
@@ -174,12 +205,9 @@ def refresh_from_result_file(record, apply_result, job_type):
     else:
         return  # Task is still running or is in the queue, or can't reach the scheduler right now
 
-    # Mark the record as failed if it's still processing, and get rid of the progress file.
-    type(record).objects.filter(pk=record.pk, status="processing").update(
-        status="failed", error_message=message
-    )
-    delete_safely(progress_path)
-    record.refresh_from_db()
+    # Mark the run as failed if it's still processing, and get rid of the progress file.
+    if _mark_basemap_as_failed(record, message):
+        delete_safely(progress_path)
 
 
 def cancel_dask_task(job):
