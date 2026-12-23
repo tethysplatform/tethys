@@ -1,6 +1,16 @@
 {% extends "admin/change_form.html" %}
 {% load static %}
 
+{% block extrastyle %}
+  {{ block.super }}
+  {{ tethys.openlayers.link_tag|safe }}
+{% endblock %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {{ tethys.openlayers.script_tag|safe }}
+{% endblock %}
+
 {% block field_sets %}
   {% if original.status == "cancelled" %}
     <p class="help" style="font-weight: bold;">

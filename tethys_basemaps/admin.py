@@ -93,11 +93,6 @@ class BasemapImageAdmin(admin.ModelAdmin):
     )
     readonly_fields = ("status", "error_message")
 
-    class Media:
-        # Remove leading "/" for static file paths when not using the CDN (offline mode)
-        css = {"all": (OPENLAYERS.css_url.lstrip("/"),)}
-        js = (OPENLAYERS.js_url.lstrip("/"),)
-
     def _check_for_imagery_packages(self):
         return has_module("rasterio") and has_module("large_image_source_rasterio")
 
