@@ -1,7 +1,6 @@
 from unittest import mock
 
 import pytest
-from django import forms
 from django.contrib import admin
 from django.contrib import messages as django_messages
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -13,7 +12,6 @@ from tethys_services.models import SecureMapService
 from tethys_apps.admin import TethysAppAdmin
 from tethys_apps.models import TethysApp
 from tethys_basemaps.admin import (
-    OPENLAYERS,
     BasemapCaptureAdmin,
     BasemapImageAdmin,
 )
