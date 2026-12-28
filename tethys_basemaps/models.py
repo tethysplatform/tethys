@@ -8,6 +8,7 @@
 """
 
 import contextlib
+import logging
 import os
 import re
 from pathlib import Path
@@ -20,6 +21,8 @@ from django.dispatch import receiver
 
 from tethys_basemaps.jobs import refresh_from_result_file
 from tethys_compute.models import DaskScheduler
+
+log = logging.getLogger(f"tethys.{__name__}")
 
 
 def original_basemap_upload_path(instance, filename):
@@ -223,10 +226,6 @@ class BasemapImage(PortalBasemap):
 
     def start_generation(self, user, request=None, dask_scheduler=None):
         """Build the mosaic COG from this basemap's images."""
-        from django.core.files.storage import default_storage
-        from .jobs import _mark_basemap_as_failed, run_basemap_task
-        from .tasks import build_cog
-        from .tokens import build_completion_details
 
         with transaction.atomic():
             target = BasemapImage.objects.select_for_update().get(pk=self.pk)
@@ -262,6 +261,28 @@ class BasemapImage(PortalBasemap):
                     "updated_at",
                 ]
             )
+
+        if dask_scheduler is None:
+            self._run_generation(sources, output_name, user, request)
+            return
+
+        def submit():
+            try:
+                self._run_generation(
+                    sources, output_name, user, request, dask_scheduler
+                )
+            except Exception:
+                log.exception(f"Could not submit basemap image run {self.pk}")
+
+        transaction.on_commit(submit)
+
+    def _run_generation(
+        self, sources, output_name, user, request=None, dask_scheduler=None
+    ):
+        from django.core.files.storage import default_storage
+        from .jobs import _mark_basemap_as_failed, run_basemap_task
+        from .tasks import build_cog
+        from .tokens import build_completion_details
 
         try:
             job = run_basemap_task(
