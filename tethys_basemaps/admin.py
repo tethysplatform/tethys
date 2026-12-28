@@ -93,20 +93,6 @@ class BasemapImageAdmin(admin.ModelAdmin):
     )
     readonly_fields = ("status", "error_message")
 
-    class Media:
-        css = {
-            "all": (
-                OPENLAYERS.get_custom_version_url(
-                    url_type="css", version=OPENLAYERS.version
-                ),
-            )
-        }
-        js = (
-            OPENLAYERS.get_custom_version_url(
-                url_type="js", version=OPENLAYERS.version
-            ),
-        )
-
     def _check_for_imagery_packages(self):
         return has_module("rasterio") and has_module("large_image_source_rasterio")
 
@@ -254,6 +240,7 @@ class BasemapImageAdmin(admin.ModelAdmin):
             **(extra_context or {}),
             "image_overlay": overlay,
             "image_urls": image_urls,
+            "use_offline_basemap": getattr(settings, "STATICFILES_USE_NPM", False),
         }
         return super().changeform_view(request, object_id, form_url, extra_context)
 
