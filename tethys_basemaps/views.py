@@ -37,7 +37,11 @@ from django.views.decorators.http import require_POST
 from tethys_apps.decorators import login_required, mfa_exempt
 from tethys_apps.models import TethysApp
 from tethys_basemaps.capture_sources import BrowserOnlySource, source_tile_templates
-from tethys_basemaps.jobs import _mark_basemap_as_failed, run_basemap_task
+from tethys_basemaps.jobs import (
+    _mark_basemap_as_failed,
+    delete_safely,
+    run_basemap_task,
+)
 from tethys_basemaps.models import (
     PortalBasemap,
     PortalBasemapSource,
@@ -930,4 +934,14 @@ def job_complete(request):
         basemap = get_basemap_from_completion_token(token)
         if basemap is not None:
             basemap.refresh_status(check_dask=False)
+            try:
+                error = json.loads(request.body).get("error")[:2000]
+            except (AttributeError, TypeError, ValueError):
+                error = None
+
+            if error and _mark_basemap_as_failed(
+                basemap,
+                f"The job failed on the Dask worker before it could save its result.\n{error}",
+            ):
+                delete_safely(getattr(basemap, "progress_path", None))
     return HttpResponse(status=204)

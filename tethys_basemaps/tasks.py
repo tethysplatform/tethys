@@ -123,9 +123,10 @@ def _scrub(text, url, secrets=()):
     return text
 
 
-def notify_completion(notify, timeout=10):
+def notify_completion(notify, timeout=10, error=None):
     """
     Tell Tethys this task has finished so it applies the result file now.
+    Error is sent if the tasks raised in case there is no result file to read it from.
     Best effort: Tethys also checks for the result file whenever the basemap is viewed.
     """
     if not notify:
@@ -133,9 +134,12 @@ def notify_completion(notify, timeout=10):
     try:
         request = urllib.request.Request(
             notify["url"],
-            data=b"",
+            data=json.dumps({"error": error}).encode() if error else b"",
             method="POST",
-            headers={"Authorization": f"Bearer {notify['token']}"},
+            headers={
+                "Authorization": f"Bearer {notify['token']}",
+                "Content-Type": "application/json",
+            },
         )
         urllib.request.urlopen(request, timeout=timeout).close()
     except Exception:
@@ -145,9 +149,13 @@ def notify_completion(notify, timeout=10):
 def run_and_notify(func, notify, *args, **kwargs):
     """Run a basemap task, then report that it finished, even if it raised."""
     try:
-        return func(*args, **kwargs)
-    finally:
-        notify_completion(notify)
+        result = func(*args, **kwargs)
+    except Exception as e:
+        notify_completion(notify, error=f"{type(e).__name__}: {e}"[:2000])
+        raise
+
+    notify_completion(notify)
+    return result
 
 
 def _form_error_result(id_key, record_id, exc):
