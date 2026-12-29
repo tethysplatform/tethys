@@ -21,12 +21,21 @@
 
   if (!mapContainer) { return; }
 
-  // TODO we may want to change this from using open street
-  // maps to use a local basemap that's already been uploaded
-  // since these uploads are meant to be able to work offline too
+  const basemapUrl = mapContainer.dataset.basemapUrl;
+  const basemapLayer = basemapUrl
+    ? new ol.layer.Image({
+        source: new ol.source.ImageStatic({
+          url: basemapUrl,
+          imageExtent: ol.proj.get("EPSG:3857").getExtent(),
+          projection: "EPSG:3857",
+          attributions: "Made with Natural Earth",
+        }),
+      })
+    : new ol.layer.Tile({ source: new ol.source.OSM() });
+
   const map = new ol.Map({
     target: mapContainer,
-    layers: [new ol.layer.Tile({ source: new ol.source.OSM() })],
+    layers: [basemapLayer],
     view: new ol.View({ center: ol.proj.fromLonLat([0, 20]), zoom: 2 }),
   });
 

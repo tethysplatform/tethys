@@ -1,6 +1,16 @@
 {% extends "admin/change_form.html" %}
 {% load static %}
 
+{% block extrastyle %}
+  {{ block.super }}
+  {{ tethys.openlayers.link_tag|safe }}
+{% endblock %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {{ tethys.openlayers.script_tag|safe }}
+{% endblock %}
+
 {% block field_sets %}
   {% if original.status == "cancelled" %}
     <p class="help" style="font-weight: bold;">
@@ -17,7 +27,10 @@
 {% block inline_field_sets %}
   {{ block.super }}
   <div id="basemap-image-map"
-       style="width: 100%; height: 500px; border: 1px solid var(--border-color); margin: 1em 0;"></div>
+        {% if use_offline_basemap %}
+          data-basemap-url="{% static 'tethys_basemaps/images/natural_earth.jpg' %}"
+        {% endif %}
+        style="width: 100%; height: 500px; border: 1px solid var(--border-color); margin: 1em 0;"></div>
   <p class="help">
     Add one or more images. Pick a PNG or JPEG to place it on the map: drag it to move,
     drag a corner to resize. GeoTIFFs with a coordinate system are placed automatically.
