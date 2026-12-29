@@ -1130,4 +1130,3 @@ def test_basemap_capture_resumable_tiles_unreadable_file(settings, tmp_path):
     (tmp_path / "captures/test.mbtiles.partial").write_bytes(b"not a database")
 
     assert _failed_server_capture().resumable_tiles() == 0
-

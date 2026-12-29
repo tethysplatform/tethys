@@ -273,6 +273,7 @@ def test_job_complete_no_token(mock_get):
     assert views.job_complete(request).status_code == 204
     mock_get.assert_not_called()
 
+
 @mock.patch("tethys_basemaps.views.delete_safely")
 @mock.patch("tethys_basemaps.views._mark_basemap_as_failed", return_value=True)
 @mock.patch("tethys_basemaps.views.get_basemap_from_completion_token")
