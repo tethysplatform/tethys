@@ -203,7 +203,7 @@ jobs:
       run: |
         . ~/miniconda/etc/profile.d/conda.sh
         conda activate tethys
-        python tethys_portal/manage.py makemigrations --check --dry-run tethys_apps tethys_compute tethys_config tethys_quotas tethys_services
+        python tethys_portal/manage.py makemigrations --check --dry-run tethys_apps tethys_basemaps tethys_compute tethys_config tethys_quotas tethys_services
     # Test Tethys
     - name: Test Tethys
       run: |
