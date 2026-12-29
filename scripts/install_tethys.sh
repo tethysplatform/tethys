@@ -73,7 +73,13 @@ then
     BASH_PROFILE=".bashrc"
 elif [ "$(uname)" = "Darwin" ]  # i.e. MacOSX
 then
-    MINICONDA_URL="https://repo.continuum.io/miniconda/Miniconda3-latest-MacOSX-x86_64.sh"
+    # Use the Miniconda build that matches the chip: arm64 (Apple silicon) or x86_64 (Intel)
+    if [ "$(uname -m)" = "arm64" ]
+    then
+        MINICONDA_URL="https://repo.continuum.io/miniconda/Miniconda3-latest-MacOSX-arm64.sh"
+    else
+        MINICONDA_URL="https://repo.continuum.io/miniconda/Miniconda3-latest-MacOSX-x86_64.sh"
+    fi
     BASH_PROFILE=".bash_profile"
 else
     echo $(uname) is not a supported operating system.
@@ -331,7 +337,7 @@ then
             echo "Using existing Miniconda installation..."
         else
             echo "Installing Miniconda..."
-            wget ${MINICONDA_URL} -O "${TETHYS_HOME}/miniconda.sh" || (echo -using curl instead; curl ${MINICONDA_URL} -o "${TETHYS_HOME}/miniconda.sh")
+            wget ${MINICONDA_URL} -O "${TETHYS_HOME}/miniconda.sh" || (echo -using curl instead; curl -L ${MINICONDA_URL} -o "${TETHYS_HOME}/miniconda.sh")
             pushd ./
             cd "${TETHYS_HOME}"
             bash miniconda.sh -b -p "${CONDA_HOME}"
