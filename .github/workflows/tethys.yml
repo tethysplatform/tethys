@@ -163,11 +163,12 @@ jobs:
         platform: [ "ubuntu-latest" ]
         python-version: [ "3.11", "3.12", "3.13" ]
         django-version: [ "4.2", "5.2" ]
+        # GitHub actions is short on Apple silicon runners, so intel mac runners are used for now.
         include:
-          - platform: "macos-latest"
+          - platform: "macos-26-intel"
             python-version: "3.13"
             django-version: "4.2"
-          - platform: "macos-latest"
+          - platform: "macos-26-intel"
             python-version: "3.13"
             django-version: "5.2"
     steps:
