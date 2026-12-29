@@ -179,53 +179,50 @@ def test_refresh_from_result_file_still_running(mock_state):
 
 
 @mock.patch("tethys_basemaps.jobs.delete_safely")
+@mock.patch("tethys_basemaps.jobs._mark_basemap_as_failed", return_value=True)
 @mock.patch(
     "tethys_basemaps.jobs._dask_task_state", return_value=("erred", "Test error")
 )
-def test_refresh_from_result_file_erred(mock_state, mock_delete):
+def test_refresh_from_result_file_erred(mock_state, mock_mark, mock_delete):
     mock_record = mock.MagicMock(
-        pk=1, result_path=None, progress_path="/data/test.progress.json", job_id=1
+        result_path=None, progress_path="/data/test.progress.json", job_id=1
     )
-    mock_objects = mock.MagicMock()
-    type(mock_record).objects = mock_objects
 
     jobs.refresh_from_result_file(mock_record, mock.MagicMock(), "capture")
 
-    mock_objects.filter.assert_called_once_with(pk=1, status="processing")
-    mock_objects.filter.return_value.update.assert_called_once_with(
-        status="failed",
-        error_message="The capture job failed on the Dask worker.\nTest error",
+    mock_mark.assert_called_once_with(
+        mock_record, "The capture job failed on the Dask worker.\nTest error"
     )
     mock_delete.assert_called_once_with("/data/test.progress.json")
-    mock_record.refresh_from_db.assert_called_once()
 
 
+@mock.patch("tethys_basemaps.jobs.delete_safely")
+@mock.patch("tethys_basemaps.jobs._mark_basemap_as_failed", return_value=False)
 @mock.patch("tethys_basemaps.jobs._dask_task_state", return_value=("erred", None))
-def test_refresh_from_result_file_erred_no_error_text(mock_state):
-    mock_record = mock.MagicMock(pk=1, result_path=None, progress_path=None, job_id=1)
-    mock_objects = mock.MagicMock()
-    type(mock_record).objects = mock_objects
+def test_refresh_from_result_file_erred_run_replaced(
+    mock_state, mock_mark, mock_delete
+):
+    mock_record = mock.MagicMock(
+        result_path=None, progress_path="/data/test.progress.json", job_id=1
+    )
 
     jobs.refresh_from_result_file(mock_record, mock.MagicMock(), "generation")
 
-    mock_objects.filter.return_value.update.assert_called_once_with(
-        status="failed",
-        error_message="The generation job failed on the Dask worker.",
+    mock_mark.assert_called_once_with(
+        mock_record, "The generation job failed on the Dask worker."
     )
+    mock_delete.assert_not_called()
 
 
+@mock.patch("tethys_basemaps.jobs._mark_basemap_as_failed", return_value=True)
 @mock.patch("tethys_basemaps.jobs._dask_task_state", return_value=(None, None))
-def test_refresh_from_result_file_finished_without_result(mock_state):
-    mock_record = mock.MagicMock(pk=1, result_path=None, progress_path=None, job_id=1)
-    mock_objects = mock.MagicMock()
-    type(mock_record).objects = mock_objects
+def test_refresh_from_result_file_finished_without_result(mock_state, mock_mark):
+    mock_record = mock.MagicMock(result_path=None, progress_path=None, job_id=1)
 
     jobs.refresh_from_result_file(mock_record, mock.MagicMock(), "capture")
 
-    error_message = mock_objects.filter.return_value.update.call_args.kwargs[
-        "error_message"
-    ]
-    assert error_message.startswith(
+    mock_mark.assert_called_once()
+    assert mock_mark.call_args.args[1].startswith(
         "The capture job finished without writing a result file."
     )
 

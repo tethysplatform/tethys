@@ -107,6 +107,18 @@ def test_admin_basemap_image_add(mock_check, admin_client):
     }
 
 
+@override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True)
+@mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=False)
+@pytest.mark.django_db
+def test_admin_basemap_image_add_missing_packages(mock_check, admin_client):
+    response = admin_client.get("/admin/tethys_basemaps/basemapimage/add/")
+
+    assert response.status_code == 302
+    assert response["Location"] == reverse(
+        "admin:tethys_basemaps_basemapimage_changelist"
+    )
+
+
 @override_settings(SHOW_PUBLIC_IF_NO_TENANT_FOUND=True, STATICFILES_USE_NPM=True)
 @mock.patch.object(BasemapImageAdmin, "_check_for_imagery_packages", return_value=True)
 @pytest.mark.django_db
@@ -266,10 +278,6 @@ def test_basemap_image_admin_save_related_starts_generation():
         image_admin.save_related(request, form, [], change=False)
 
     image.start_generation.assert_called_once_with("admin", request, None)
-    assert request._basemap_note == (
-        "It is being processed.",
-        django_messages.SUCCESS,
-    )
 
 
 @pytest.mark.parametrize(
@@ -338,6 +346,30 @@ def test_basemap_image_admin_save_related_generation_error():
     assert mock_message.call_args.kwargs["level"] == django_messages.ERROR
 
 
+@pytest.mark.django_db
+def test_basemap_image_admin_save_related_dask_submission_failed(
+    django_capture_on_commit_callbacks,
+):
+    image_admin = BasemapImageAdmin(BasemapImage, admin.site)
+    form, image = make_image_form(
+        status=BasemapImage.StatusChoices.PROCESSING, dask_scheduler=mock.MagicMock()
+    )
+
+    with (
+        mock.patch.object(image_admin, "_images_changes", return_value=True),
+        mock.patch.object(image_admin, "message_user") as mock_message,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        image_admin.save_related(make_request(), form, [], change=False)
+        mock_message.assert_not_called()
+        # The submission to Dask runs on commit, and fails
+        image.status = BasemapImage.StatusChoices.FAILED
+
+    mock_message.assert_called_once()
+    assert "could not be submitted to Dask" in mock_message.call_args.args[1]
+    assert mock_message.call_args.kwargs["level"] == django_messages.ERROR
+
+
 def test_basemap_image_admin_stay_while_processing_redirects_to_change_page():
     image_admin = BasemapImageAdmin(BasemapImage, admin.site)
     image = mock.MagicMock(pk=1, status=BasemapImage.StatusChoices.PROCESSING)
@@ -373,13 +405,21 @@ def test_basemap_image_admin_stay_while_processing_not_processing():
     assert response["Location"] == "/somewhere/"
 
 
+@pytest.mark.django_db
 @mock.patch.object(admin.ModelAdmin, "message_user")
-def test_basemap_image_admin_message_user_adds_note(mock_super_message):
+def test_basemap_image_admin_message_user_adds_note(
+    mock_super_message, django_capture_on_commit_callbacks
+):
     image_admin = BasemapImageAdmin(BasemapImage, admin.site)
     request = make_request()
-    request._basemap_note = ("It is being processed.", django_messages.SUCCESS)
+    request._submitted_image = mock.MagicMock(
+        status=BasemapImage.StatusChoices.PROCESSING
+    )
 
-    image_admin.message_user(request, "Added.", level=django_messages.SUCCESS)
+    with django_capture_on_commit_callbacks(execute=True):
+        image_admin.message_user(request, "Added.", level=django_messages.SUCCESS)
+        # Held until the commit, when the Dask submission runs
+        mock_super_message.assert_not_called()
 
     _, message, level = mock_super_message.call_args.args
     assert str(message) == "Added. It is being processed."
@@ -401,8 +441,9 @@ def test_basemap_image_admin_message_user_without_note(mock_super_message):
 def test_basemap_image_admin_message_user_note_ignored_for_errors(mock_super_message):
     image_admin = BasemapImageAdmin(BasemapImage, admin.site)
     request = make_request()
-    request._basemap_note = ("It is being processed.", django_messages.SUCCESS)
-
+    request._submitted_image = mock.MagicMock(
+        status=BasemapImage.StatusChoices.PROCESSING
+    )
     image_admin.message_user(request, "Failed.", level=django_messages.ERROR)
 
     _, message, level = mock_super_message.call_args.args

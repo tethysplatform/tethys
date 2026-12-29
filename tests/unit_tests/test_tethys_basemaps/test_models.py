@@ -154,12 +154,6 @@ def test_basemap_image_as_basemap_unexpected_url(mock_reverse):
         assert str(result["XYZ"]["url"])
 
 
-def test_basemap_image_run_id():
-    image = BasemapImage(run_file="test/path/run_file.json")
-
-    assert image.run_id == "test/path/run_file.json"
-
-
 @mock.patch("tethys_basemaps.models.refresh_from_result_file")
 def test_basemap_image_refresh_status_processing(mock_refresh):
     image = BasemapImage(status=BasemapImage.StatusChoices.PROCESSING)
@@ -301,7 +295,7 @@ def test_basemap_image_start_generation_saves_job(
 
     image.start_generation(mock.MagicMock())
 
-    mock_filter.assert_called_once_with(pk=image.pk)
+    mock_filter.assert_called_once_with(pk=image.pk, run_id=image.run_id)
     mock_filter.return_value.update.assert_called_once_with(job=mock_job)
 
 
@@ -326,6 +320,66 @@ def test_basemap_image_apply_generation_result(db, settings, tmp_path):
     assert image.srs == "3857"
     assert image.wkt == "TEST WKT"
     assert image.error_message == ""
+
+
+@mock.patch("tethys_basemaps.models.transaction.on_commit")
+@mock.patch.object(BasemapImage, "_run_generation")
+@mock.patch.object(
+    BasemapImage, "unique_output_name", return_value="generated/cog_run_1.tif"
+)
+def test_basemap_image_start_generation_dask(
+    mock_unique_output_name, mock_run_generation, mock_on_commit, db, settings, tmp_path
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource.objects.create(
+        basemap=image, source_file="original/test.png"
+    )
+    mock_user = mock.MagicMock()
+    mock_request = mock.MagicMock()
+    mock_scheduler = mock.MagicMock()
+
+    image.start_generation(mock_user, mock_request, mock_scheduler)
+
+    mock_run_generation.assert_not_called()
+    mock_on_commit.assert_called_once()
+    submit = mock_on_commit.call_args.args[0]
+    submit()
+
+    mock_run_generation.assert_called_once_with(
+        [
+            {
+                "id": source.pk,
+                "path": str(tmp_path / "original/test.png"),
+                "bounds": None,
+                "epsg": None,
+            }
+        ],
+        "generated/cog_run_1.tif",
+        mock_user,
+        mock_request,
+        mock_scheduler,
+    )
+
+
+@mock.patch("tethys_basemaps.models.log")
+@mock.patch("tethys_basemaps.models.transaction.on_commit")
+@mock.patch.object(BasemapImage, "_run_generation", side_effect=Exception("Test error"))
+def test_basemap_image_start_generation_dask_error(
+    mock_run_generation, mock_on_commit, mock_log, db, settings, tmp_path
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+    image = BasemapImage.objects.create(name="Test Image")
+    BasemapImageSource.objects.create(basemap=image, source_file="original/test.png")
+
+    image.start_generation(mock.MagicMock(), dask_scheduler=mock.MagicMock())
+    submit = mock_on_commit.call_args.args[0]
+    submit()
+
+    mock_run_generation.assert_called_once()
+    mock_log.exception.assert_called_once_with(
+        f"Could not submit basemap image run {image.pk}"
+    )
 
 
 def test_basemap_image_apply_generation_result_keeps_georeference_epsg(
@@ -1077,8 +1131,3 @@ def test_basemap_capture_resumable_tiles_unreadable_file(settings, tmp_path):
 
     assert _failed_server_capture().resumable_tiles() == 0
 
-
-def test_basemap_capture_run_id():
-    capture = BasemapCapture(mbtiles_file="captures_test/test.mbtiles")
-
-    assert capture.run_id == "captures_test/test.mbtiles"

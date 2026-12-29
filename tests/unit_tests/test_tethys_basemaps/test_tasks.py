@@ -1551,7 +1551,7 @@ def test_run_and_notify_func_raises(mock_notify):
     with pytest.raises(ValueError):
         tasks.run_and_notify(func, notify=notify)
 
-    mock_notify.assert_called_once_with(notify)
+    mock_notify.assert_called_once_with(notify, error="ValueError: error")
 
 
 @mock.patch("tethys_basemaps.tasks.urllib.request.urlopen")
