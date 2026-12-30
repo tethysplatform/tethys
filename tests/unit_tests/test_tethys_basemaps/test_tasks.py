@@ -1693,6 +1693,7 @@ def test_get_display_range_large_image(tmp_path):
     assert low == pytest.approx(80, abs=10)
     assert high == pytest.approx(3920, abs=10)
 
+
 def test_get_display_range_cancelled(tmp_path):
     cancel_path = tmp_path / "test.cancel"
     cancel_path.touch()

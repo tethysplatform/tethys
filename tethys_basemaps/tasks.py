@@ -754,7 +754,9 @@ def build_cog(
         from rasterio.merge import merge
         from rasterio.shutil import copy as rio_copy
 
-        display_range = _get_display_range((source["path"] for source in sources), cancel_path)
+        display_range = _get_display_range(
+            (source["path"] for source in sources), cancel_path
+        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             warped_paths, source_epsgs, resolutions = [], {}, []
