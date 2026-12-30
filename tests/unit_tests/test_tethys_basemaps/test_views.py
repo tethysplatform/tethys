@@ -296,6 +296,31 @@ def test_job_complete_error_and_failed(mock_get, mock_mark, mock_delete):
     assert response.status_code == 204
 
 
+@mock.patch("tethys_basemaps.views.delete_safely")
+@mock.patch("tethys_basemaps.views._mark_basemap_as_failed")
+@mock.patch("tethys_basemaps.views.get_basemap_from_completion_token")
+def test_job_complete_run_replaced(mock_get, mock_mark, mock_delete):
+    mock_basemap = mock_get.return_value
+    mock_basemap.run_id = "old-run"
+
+    def replace_run(check_dask):
+        mock_basemap.run_id = "new-run"
+
+    mock_basemap.refresh_status.side_effect = replace_run
+    request = mock.MagicMock(
+        method="POST",
+        headers={"Authorization": "Bearer abc"},
+        body=json.dumps({"error": "ValueError: Test error"}),
+    )
+
+    response = views.job_complete(request)
+
+    # The old run's error must not fail the new run
+    mock_mark.assert_not_called()
+    mock_delete.assert_not_called()
+    assert response.status_code == 204
+
+
 def test_concurrency_for(settings):
     settings.BASEMAP_CAPTURE_CONCURRENCY = 16
 

@@ -933,7 +933,10 @@ def job_complete(request):
     if scheme == "Bearer" and token:
         basemap = get_basemap_from_completion_token(token)
         if basemap is not None:
+            run_id = basemap.run_id
             basemap.refresh_status(check_dask=False)
+            if basemap.run_id != run_id:
+                return HttpResponse(status=204)
             try:
                 error = json.loads(request.body).get("error")[:2000]
             except (AttributeError, TypeError, ValueError):

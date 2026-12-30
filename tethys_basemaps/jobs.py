@@ -169,10 +169,9 @@ def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
             return False
         run_id = record.run_id
         apply_result(result)
-        # Delete the result and progress files after applying the result
-        if (
-            record.run_id == run_id
-        ):  # Only delete the files if the run_id hasn't changed since we started applying the result
+        # Delete this run's result and progress files, unless it was replaced by a
+        # resumed run, which reuses the same paths
+        if record.run_id == run_id or record.result_path != path:
             delete_safely(path)
             delete_safely(progress_path)
         return True

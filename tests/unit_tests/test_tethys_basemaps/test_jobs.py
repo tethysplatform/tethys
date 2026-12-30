@@ -156,6 +156,55 @@ def test_refresh_from_result_file_applies_result(tmp_path):
     assert not progress_path.exists()
 
 
+def test_refresh_from_result_file_resumed_run_keeps_old_files(tmp_path):
+    result_path = tmp_path / "old.result.json"
+    progress_path = tmp_path / "old.progress.json"
+    result_path.write_text(json.dumps({"ok": True}))
+    progress_path.write_text(json.dumps({"done": 1, "total": 2}))
+    new_progress_path = tmp_path / "old.progress.json"
+    mock_record = mock.MagicMock(
+        run_id="old-run",
+        result_path=str(result_path),
+        progress_path=str(progress_path),
+    )
+
+    def replace_run(result):
+        mock_record.run_id = "new-run"
+        mock_record.result_path = str(tmp_path / "old.result.json")
+        mock_record.progress_path = str(new_progress_path)
+
+    jobs.refresh_from_result_file(mock_record, replace_run, "capture")
+
+    assert result_path.exists()
+    assert progress_path.exists()
+    assert new_progress_path.exists()
+
+
+def test_refresh_from_result_file_fresh_run_removes_old_files(tmp_path):
+    result_path = tmp_path / "old.result.json"
+    progress_path = tmp_path / "old.progress.json"
+    result_path.write_text(json.dumps({"ok": True}))
+    progress_path.write_text(json.dumps({"done": 1, "total": 2}))
+    new_progress_path = tmp_path / "new.progress.json"
+    new_progress_path.write_text(json.dumps({"done": 0, "total": 2}))
+    mock_record = mock.MagicMock(
+        run_id="old-run",
+        result_path=str(result_path),
+        progress_path=str(progress_path),
+    )
+
+    def replace_run(result):
+        mock_record.run_id = "new-run"
+        mock_record.result_path = str(tmp_path / "new.result.json")
+        mock_record.progress_path = str(new_progress_path)
+
+    jobs.refresh_from_result_file(mock_record, replace_run, "capture")
+
+    assert not result_path.exists()
+    assert not progress_path.exists()
+    assert new_progress_path.exists()
+
+
 @mock.patch("tethys_basemaps.jobs._dask_task_state")
 def test_refresh_from_result_file_no_job(mock_state):
     mock_record = mock.MagicMock(result_path=None, job_id=None)
