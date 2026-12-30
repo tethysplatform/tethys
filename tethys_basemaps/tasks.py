@@ -619,7 +619,7 @@ def _to_byte(data, display_range=None):
         return data
     if display_range:
         low, high = display_range
-        data = np.nan_to_num((data.astype(np.float32) - low) * (255.0 / (high - low)))
+        data = np.nan_to_num((data.astype(np.float64) - low) * (255.0 / (high - low)))
     return np.clip(data, 0, 255).astype(np.uint8)
 
 
