@@ -163,11 +163,13 @@ jobs:
         platform: [ "ubuntu-latest" ]
         python-version: [ "3.11", "3.12", "3.13" ]
         django-version: [ "4.2", "5.2" ]
+        # Intel Macs for now: GitHub is short of Apple silicon Macs, so "macos-latest" jobs are
+        # sometimes cancelled without starting. GitHub plans to phase out Intel runners.
         include:
-          - platform: "macos-latest"
+          - platform: "macos-26-intel"
             python-version: "3.13"
             django-version: "4.2"
-          - platform: "macos-latest"
+          - platform: "macos-26-intel"
             python-version: "3.13"
             django-version: "5.2"
     steps:
@@ -201,7 +203,7 @@ jobs:
       run: |
         . ~/miniconda/etc/profile.d/conda.sh
         conda activate tethys
-        python tethys_portal/manage.py makemigrations --check --dry-run tethys_apps tethys_compute tethys_config tethys_quotas tethys_services
+        python tethys_portal/manage.py makemigrations --check --dry-run tethys_apps tethys_basemaps tethys_compute tethys_config tethys_quotas tethys_services
     # Test Tethys
     - name: Test Tethys
       run: |
@@ -216,6 +218,45 @@ jobs:
         . ~/miniconda/etc/profile.d/conda.sh
         conda activate tethys
         coveralls --service=github
+
+  tests-apple-silicon:
+    name: Tests (Apple silicon, ${{ matrix.django-version }}, 3.13)
+    if: github.event_name == 'schedule'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        django-version: [ "4.2", "5.2" ]
+    steps:
+    - name: Checkout Source
+      uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+    - name: Install Tethys
+      run: |
+        cd ..
+        bash ./tethys/scripts/install_tethys.sh --partial-tethys-install meds -n tethys -s $PWD/tethys -x -d ${{ matrix.django-version }} --python-version 3.13
+    # Make sure we are running on Apple silicon (arm64)
+    - name: Check for Apple Silicon
+      run: |
+        . ~/miniconda/etc/profile.d/conda.sh
+        conda activate tethys
+        python -c "import platform; m = platform.machine(); print(m); assert m == 'arm64'"
+    - name: Setup Tethys and Conda
+      run: |
+        . ~/miniconda/etc/profile.d/conda.sh
+        conda activate tethys
+        conda list
+        tethys db start
+        # pytest-django 4.13 dropped Django 4.2 support.
+        # Remove this pin when we drop support for Django 4.2 in Tethys.
+        pip install reactpy_django pytest "pytest-django<4.13" pytest-cov rasterio large_image_source_rasterio
+    - name: Test Tethys
+      run: |
+        . ~/miniconda/etc/profile.d/conda.sh
+        conda activate tethys
+        pytest
 
   docker-build:
     name: Docker Build (${{ matrix.platform }}, ${{ matrix.django-version }}, ${{ matrix.python-version }})
