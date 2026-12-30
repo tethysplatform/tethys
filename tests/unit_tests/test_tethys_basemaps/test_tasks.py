@@ -1692,3 +1692,11 @@ def test_get_display_range_large_image(tmp_path):
     # Read from a smaller copy, so the range is close but not exact
     assert low == pytest.approx(80, abs=10)
     assert high == pytest.approx(3920, abs=10)
+
+def test_get_display_range_cancelled(tmp_path):
+    cancel_path = tmp_path / "test.cancel"
+    cancel_path.touch()
+
+    # The image doesn't exist, so this would fail differently if it were opened
+    with pytest.raises(tasks.BasemapTaskCancelled):
+        tasks._get_display_range([str(tmp_path / "missing.tif")], str(cancel_path))

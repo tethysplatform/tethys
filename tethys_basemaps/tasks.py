@@ -552,10 +552,11 @@ def _rgb_bands(src):
     return (color[:3] if len(color) >= 3 else [color[0]] * 3), None
 
 
-def _get_display_range(paths):
+def _get_display_range(paths, cancel_path=None):
     """
     Returns the (low, high) values to stretch to 0-255 for images that aren't 8-bit, or None if no
     stretching is needed. All images share one range so their brightness matches across the mosaic.
+    Raises BasemapTaskCancelled if the cancel file at cancel_path exists to avoid unnecessary computation.
     """
     import numpy as np
     import rasterio
@@ -563,6 +564,9 @@ def _get_display_range(paths):
 
     minimums, maximums, lows, highs = [], [], [], []
     for path in paths:
+        # Check if the task has been cancelled before processing this path.
+        # If the cancel file exists, raise BasemapTaskCancelled to stop processing.
+        _check_cancel(cancel_path)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", NotGeoreferencedWarning)
             src = rasterio.open(path)
@@ -750,7 +754,7 @@ def build_cog(
         from rasterio.merge import merge
         from rasterio.shutil import copy as rio_copy
 
-        display_range = _get_display_range(source["path"] for source in sources)
+        display_range = _get_display_range((source["path"] for source in sources), cancel_path)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             warped_paths, source_epsgs, resolutions = [], {}, []
