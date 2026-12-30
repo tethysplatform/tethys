@@ -1,6 +1,7 @@
 import json
 from unittest import mock
 
+from django.db import transaction
 import pytest
 
 import tethys_basemaps.jobs as jobs
@@ -139,7 +140,9 @@ def test_dask_task_state_run_error(mock_open, mock_log):
     mock_client.close.assert_called_once()
 
 
-def test_refresh_from_result_file_applies_result(tmp_path):
+def test_refresh_from_result_file_applies_result(
+    db, django_capture_on_commit_callbacks, tmp_path
+):
     result_path = tmp_path / "test.result.json"
     progress_path = tmp_path / "test.progress.json"
     result_path.write_text(json.dumps({"ok": True}))
@@ -149,11 +152,35 @@ def test_refresh_from_result_file_applies_result(tmp_path):
     )
     mock_apply = mock.MagicMock()
 
-    jobs.refresh_from_result_file(mock_record, mock_apply, "capture")
+    with django_capture_on_commit_callbacks(execute=True):
+        jobs.refresh_from_result_file(mock_record, mock_apply, "capture")
 
     mock_apply.assert_called_once_with({"ok": True})
     assert not result_path.exists()
     assert not progress_path.exists()
+
+
+def test_refresh_from_result_file_rollback_keeps_files(
+    db, django_capture_on_commit_callbacks, tmp_path
+):
+    result_path = tmp_path / "test.result.json"
+    progress_path = tmp_path / "test.progress.json"
+    result_path.write_text(json.dumps({"ok": True}))
+    progress_path.write_text(json.dumps({"done": 1, "total": 2}))
+    mock_record = mock.MagicMock(
+        result_path=str(result_path), progress_path=str(progress_path)
+    )
+    mock_apply = mock.MagicMock()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        with pytest.raises(ValueError), transaction.atomic():
+            jobs.refresh_from_result_file(mock_record, mock_apply, "capture")
+            raise ValueError("The save failed")
+
+    # The result can still be applied by a later refresh
+    mock_apply.assert_called_once_with({"ok": True})
+    assert result_path.exists()
+    assert progress_path.exists()
 
 
 def test_refresh_from_result_file_resumed_run_keeps_old_files(tmp_path):
@@ -180,7 +207,9 @@ def test_refresh_from_result_file_resumed_run_keeps_old_files(tmp_path):
     assert new_progress_path.exists()
 
 
-def test_refresh_from_result_file_fresh_run_removes_old_files(tmp_path):
+def test_refresh_from_result_file_fresh_run_removes_old_files(
+    db, django_capture_on_commit_callbacks, tmp_path
+):
     result_path = tmp_path / "old.result.json"
     progress_path = tmp_path / "old.progress.json"
     result_path.write_text(json.dumps({"ok": True}))
@@ -198,7 +227,8 @@ def test_refresh_from_result_file_fresh_run_removes_old_files(tmp_path):
         mock_record.result_path = str(tmp_path / "new.result.json")
         mock_record.progress_path = str(new_progress_path)
 
-    jobs.refresh_from_result_file(mock_record, replace_run, "capture")
+    with django_capture_on_commit_callbacks(execute=True):
+        jobs.refresh_from_result_file(mock_record, replace_run, "capture")
 
     assert not result_path.exists()
     assert not progress_path.exists()
@@ -277,7 +307,9 @@ def test_refresh_from_result_file_finished_without_result(mock_state, mock_mark)
 
 
 @mock.patch("tethys_basemaps.jobs._dask_task_state")
-def test_refresh_from_result_file_result_written_late(mock_state, tmp_path):
+def test_refresh_from_result_file_result_written_late(
+    mock_state, db, django_capture_on_commit_callbacks, tmp_path
+):
     result_path = tmp_path / "test.result.json"
     mock_record = mock.MagicMock(
         result_path=str(result_path), progress_path=None, job_id=1
@@ -293,7 +325,8 @@ def test_refresh_from_result_file_result_written_late(mock_state, tmp_path):
 
     mock_state.side_effect = finish_task
 
-    jobs.refresh_from_result_file(mock_record, mock_apply, "capture")
+    with django_capture_on_commit_callbacks(execute=True):
+        jobs.refresh_from_result_file(mock_record, mock_apply, "capture")
 
     mock_apply.assert_called_once_with({"ok": True})
     mock_objects.filter.assert_not_called()

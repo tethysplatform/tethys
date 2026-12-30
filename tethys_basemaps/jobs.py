@@ -157,6 +157,8 @@ def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
 
     job_type names the job in error messages, e.g. "generation" or "capture".
     """
+    from django.db import transaction
+
     progress_path = getattr(record, "progress_path", None)
 
     def apply_if_ready():
@@ -169,11 +171,15 @@ def refresh_from_result_file(record, apply_result, job_type, check_dask=True):
             return False
         run_id = record.run_id
         apply_result(result)
+
+        def delete_run_files():
+            delete_safely(path)
+            delete_safely(progress_path)
+
         # Delete this run's result and progress files, unless it was replaced by a
         # resumed run, which reuses the same paths
         if record.run_id == run_id or record.result_path != path:
-            delete_safely(path)
-            delete_safely(progress_path)
+            transaction.on_commit(delete_run_files)
         return True
 
     if apply_if_ready():
