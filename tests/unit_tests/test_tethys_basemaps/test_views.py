@@ -2238,6 +2238,7 @@ def test_capture_tile_proxy_request_failed(
     assert response.status_code == status
     assert b"supersecretkey" not in response.content
 
+
 def _secure_capture_server(plan=None, *, staff=True, use_proxy=True, tiles=2):
     """Run capture_server for a Secure Map Service, with everything around it mocked."""
     secure_source = SecureMapService(name="Test Secure", use_proxy=use_proxy)
