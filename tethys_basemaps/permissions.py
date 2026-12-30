@@ -42,6 +42,17 @@ def capture_permission_required(view_func):
     return _wrapped_view
 
 
+def can_add_basemap_to_app(user, app):
+    """
+    Whether a user who can capture basemaps can add a capture to an app.
+
+    Staff can add to any app. For other users the app must be enabled and they must be
+    able to access it, which is only restricted when ENABLE_RESTRICTED_APP_ACCESS
+    is enabled and applies to it.
+    """
+    return user.is_staff or (app.enabled and user_can_access_app(user, app))
+
+
 def can_view_basemap(user, basemap):
     """
     Whether a user can read a basemap's tiles or files.

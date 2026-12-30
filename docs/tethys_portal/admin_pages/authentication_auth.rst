@@ -30,6 +30,8 @@ The second way is to use the ``Groups`` dialog on the ``Change User`` page:
 
 .. note:: Although the permissions may also appear in the ``User Permissions`` list box, they cannot be properly assigned in the ``Change User`` dialog.
 
+.. _assign_app_access_permissions:
+
 Assign App Access Permissions
 -----------------------------
 

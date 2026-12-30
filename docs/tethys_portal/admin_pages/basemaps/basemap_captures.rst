@@ -26,6 +26,19 @@ Staff users, and users with the ``tethys_basemaps | basemap capture | Can add ba
 permission, can make captures. The permission can be given to users or groups under
 ``AUTHENTICATION AND AUTHORIZATION``.
 
+Users who aren't staff can only add captures to apps they can access. By default that is every enabled app.
+To limit it, turn on restricted app access, then restart Tethys:
+
+.. code-block:: bash
+
+   tethys settings --set TETHYS_PORTAL_CONFIG.ENABLE_RESTRICTED_APP_ACCESS True
+
+.. caution::
+
+   This applies to the whole portal, not just captures. Everyone except superusers loses access to every
+   app until they are given permission to access it (see :ref:`assign_app_access_permissions`). To restrict only some apps, instead of setting
+   the value of ``TETHYS_PORTAL_CONFIG.ENABLE_RESTRICTED_APP_ACCESS`` to true, set it to a list of app packages instead, such as ``"['my_app']"``.
+
 Downloading in the Browser or on the Server
 ===========================================
 A capture's tiles are downloaded in one of two ways:

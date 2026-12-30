@@ -16,6 +16,7 @@ from tethys_basemaps.models import (
     BasemapImageSource,
     PortalBasemap,
 )
+from tethys_basemaps.permissions import CAPTURE_PERMISSION
 from tethys_compute.models import DaskScheduler
 from tethys_services.models import SecureMapService
 
@@ -35,6 +36,8 @@ SERVER_PLAN = {
     "tile_size": 256,
     "dask_scheduler": 1,
 }
+
+WMS_TEMPLATE = "https://secure.example.com/wms?api_key=supersecretkey&BBOX={bbox}"
 
 
 @mock.patch("tethys_basemaps.views._tile_style", return_value={"bands": [1]})
@@ -1818,7 +1821,188 @@ def test__get_capture_app_found(mock_objects):
     assert response is None
 
 
-# --- capture_credentials -------------------------------------------------------------
+def _capture_user(*app_permissions, is_staff=False):
+    """A user who can capture basemaps and has only the given app permissions."""
+    user = mock.MagicMock(is_staff=is_staff)
+
+    def has_perm(perm, obj=None):
+        if perm == CAPTURE_PERMISSION:
+            return True
+        # App permissions are granted per app, so they only count when checked on the app
+        return (
+            perm in app_permissions
+            and obj is not None
+            and perm.startswith(f"{obj.package}:")
+        )
+
+    user.has_perm.side_effect = has_perm
+    return user
+
+
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test__get_capture_app_user_cannot_access_app_restricted(mock_objects, settings):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = True
+    mock_objects.filter.return_value.first.return_value = mock.MagicMock(
+        package="other_app"
+    )
+    mock_request = mock.MagicMock(user=_capture_user("my_app:access_app"))
+
+    app, response = views._get_capture_app(mock_request, "other_app")
+
+    assert app is None
+    assert response.status_code == 403
+    assert json.loads(response.content) == {
+        "error": "You don't have permission to add basemaps to this app"
+    }
+
+
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test__get_capture_app_user_cannot_access_app_other_restricted_list(
+    mock_objects, settings
+):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = ["other_app"]
+    mock_objects.filter.return_value.first.return_value = mock.MagicMock(
+        package="other_app"
+    )
+    mock_request = mock.MagicMock(user=_capture_user("my_app:access_app"))
+
+    app, response = views._get_capture_app(mock_request, "other_app")
+
+    assert app is None
+    assert response.status_code == 403
+    assert json.loads(response.content) == {
+        "error": "You don't have permission to add basemaps to this app"
+    }
+
+
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test__get_capture_app_disabled_app(mock_objects, settings):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = True
+    mock_objects.filter.return_value.first.return_value = mock.MagicMock(
+        package="my_app", enabled=False
+    )
+    mock_request = mock.MagicMock(user=_capture_user("my_app:access_app"))
+
+    app, response = views._get_capture_app(mock_request, "my_app")
+
+    assert app is None
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "restricted_apps, app_permissions",
+    [(True, ["my_app:access_app"]), (False, []), (["other_app"], [])],
+)
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test__get_capture_app_user_can_access_app(
+    mock_objects, restricted_apps, app_permissions, settings
+):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = restricted_apps
+    mock_app = mock.MagicMock(package="my_app", enabled=True)
+    mock_objects.filter.return_value.first.return_value = mock_app
+    mock_request = mock.MagicMock(user=_capture_user(*app_permissions))
+
+    app, response = views._get_capture_app(mock_request, "my_app")
+
+    assert app is mock_app
+    assert response is None
+
+
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test__get_capture_app_staff_without_app_permission(mock_objects, settings):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = True
+    mock_app = mock.MagicMock(package="other_app")
+    mock_objects.filter.return_value.first.return_value = mock_app
+    mock_request = mock.MagicMock(user=_capture_user(is_staff=True))
+
+    app, response = views._get_capture_app(mock_request, "other_app")
+
+    assert app is mock_app
+    assert response is None
+
+
+@mock.patch("tethys_basemaps.views._capture_response")
+@mock.patch("tethys_basemaps.views.run_basemap_task", return_value=None)
+@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
+@mock.patch("tethys_basemaps.views.BasemapCapture.unique_output_name")
+@mock.patch("tethys_basemaps.views.default_storage")
+@mock.patch("tethys_basemaps.views.PortalBasemap.objects")
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test_capture_upload_user_cannot_access_app(
+    mock_apps,
+    mock_basemaps,
+    mock_storage,
+    mock_unique_output_name,
+    mock_captures,
+    mock_run,
+    mock_capture_response,
+    settings,
+):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = True
+    mock_apps.filter.return_value.first.return_value = mock.MagicMock(
+        package="other_app"
+    )
+    mock_basemaps.filter.return_value.exists.return_value = False
+    mock_request = mock.MagicMock(
+        method="POST",
+        FILES={"tiles": mock.MagicMock(size=10)},
+        POST={**UPLOAD_POST, "app": "other_app"},
+        user=_capture_user(),
+    )
+
+    response = views.capture_upload(mock_request)
+
+    mock_captures.create.assert_not_called()
+    mock_storage.save.assert_not_called()
+    assert response.status_code == 403
+
+
+@mock.patch("tethys_basemaps.views._capture_response")
+@mock.patch("tethys_basemaps.views._submit_server_download")
+@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
+@mock.patch("tethys_basemaps.views.BasemapCapture.unique_output_name")
+@mock.patch("tethys_basemaps.views.PortalBasemap.objects")
+@mock.patch("tethys_basemaps.views.count_tiles", return_value=2)
+@mock.patch("tethys_basemaps.views.source_tile_templates", return_value=([], {}))
+@mock.patch("tethys_basemaps.views.PortalBasemapSource.objects")
+@mock.patch("tethys_basemaps.views.DaskScheduler.objects")
+@mock.patch("tethys_basemaps.views.TethysApp.objects")
+def test_capture_server_user_cannot_access_app(
+    mock_apps,
+    mock_schedulers,
+    mock_sources,
+    mock_templates,
+    mock_count_tiles,
+    mock_basemaps,
+    mock_unique_output_name,
+    mock_captures,
+    mock_submit,
+    mock_capture_response,
+    settings,
+):
+    settings.ENABLE_OPEN_PORTAL = False
+    settings.ENABLE_RESTRICTED_APP_ACCESS = True
+    mock_apps.filter.return_value.first.return_value = mock.MagicMock(
+        package="other_app"
+    )
+    mock_basemaps.filter.return_value.exists.return_value = False
+    mock_request = mock.MagicMock(
+        method="POST",
+        body=json.dumps({**SERVER_PLAN, "app": "other_app"}),
+        user=_capture_user(),
+    )
+
+    response = views.capture_server(mock_request)
+
+    mock_captures.create.assert_not_called()
+    mock_submit.assert_not_called()
+    assert response.status_code == 403
 
 
 @mock.patch("tethys_basemaps.views._capture_from_token")
@@ -1893,11 +2077,6 @@ def test_capture_credentials(mock_from_token, mock_templates):
 
 def test_capture_credentials_get_not_allowed():
     assert views.capture_credentials(mock.MagicMock(method="GET")).status_code == 405
-
-
-# --- capture_tile_proxy -------------------------------------------------------------
-
-WMS_TEMPLATE = "https://secure.example.com/wms?api_key=supersecretkey&BBOX={bbox}"
 
 
 def _proxied_capture():
@@ -2058,10 +2237,6 @@ def test_capture_tile_proxy_request_failed(
 
     assert response.status_code == status
     assert b"supersecretkey" not in response.content
-
-
-# --- capture_server: proxy rate cap, large-capture warning and skipping the proxy ---
-
 
 def _secure_capture_server(plan=None, *, staff=True, use_proxy=True, tiles=2):
     """Run capture_server for a Secure Map Service, with everything around it mocked."""

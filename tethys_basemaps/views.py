@@ -47,6 +47,7 @@ from tethys_basemaps.models import (
     remove_files,
 )
 from tethys_basemaps.permissions import (
+    can_add_basemap_to_app,
     can_capture,
     can_view_basemap,
     capture_permission_required,
@@ -106,6 +107,11 @@ def _get_capture_app(request, package):
     if app is None:
         return None, HttpResponseNotFound(
             "Couldn't find Tethys app with the specified package.", status=404
+        )
+    if not can_add_basemap_to_app(request.user, app):
+        return None, JsonResponse(
+            {"error": "You don't have permission to add basemaps to this app"},
+            status=403,
         )
     return app, None
 
