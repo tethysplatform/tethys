@@ -1347,6 +1347,15 @@ def test_to_byte_clips_other_types():
     assert result.tolist() == [0, 100, 255]
 
 
+def test_to_byte_display_range():
+    # A range of 510 scales by exactly 0.5; values outside the range are clipped
+    data = numpy.array([-100, -5, 95, 505, 600], dtype="int16")
+    result = tasks._to_byte(data, display_range=(-5, 505))
+
+    assert result.dtype == numpy.uint8
+    assert result.tolist() == [0, 0, 50, 255, 255]
+
+
 def test_warp_source_georeferenced(tmp_path):
     source_path = tmp_path / "source.tif"
     with rasterio.open(
