@@ -11,10 +11,10 @@ from pathlib import Path
 
 from django.conf import settings
 from django.contrib import admin, messages
+from django.db import transaction
 from django.db.models import JSONField
 from django.http import HttpResponseRedirect
 from django.urls import reverse
-from django.utils.html import format_html
 
 from tethys_basemaps.forms import (
     BasemapCaptureForm,
@@ -28,6 +28,7 @@ from tethys_basemaps.models import (
     BasemapImageSource,
 )
 from tethys_basemaps.tasks import count_tiles
+from tethys_basemaps.utilities import refresh_processing_basemaps
 from tethys_gizmos.gizmo_options import MapView, MVView, MVDraw
 from tethys_portal.dependencies import vendor_static_dependencies
 from tethys_portal.optional_dependencies import has_module, optional_import
@@ -137,7 +138,7 @@ class BasemapImageAdmin(admin.ModelAdmin):
             )
             return
         try:
-            obj.start_generation(request.user, dask_scheduler)
+            obj.start_generation(request.user, request, dask_scheduler)
         except Exception:
             # Refresh the object from the database to get the latest status and error message set in start_generation
             obj.refresh_from_db()
@@ -148,7 +149,21 @@ class BasemapImageAdmin(admin.ModelAdmin):
             )
             return
         if obj.status == BasemapImage.StatusChoices.PROCESSING:
-            request._basemap_note = ("It is being processed.", messages.SUCCESS)
+            request._submitted_image = obj
+            if dask_scheduler is not None:
+                transaction.on_commit(
+                    lambda: self._report_failed_submission(request, obj)
+                )
+
+    def _report_failed_submission(self, request, obj):
+        """Tell the user if the image couldn't be submitted to Dask."""
+        if obj.status == BasemapImage.StatusChoices.FAILED:
+            self.message_user(
+                request,
+                "The image was saved, but could not be submitted to Dask. "
+                "See its error message for more details.",
+                level=messages.ERROR,
+            )
 
     def response_add(self, request, obj, post_url_continue=None):
         response = super().response_add(request, obj, post_url_continue)
@@ -171,13 +186,21 @@ class BasemapImageAdmin(admin.ModelAdmin):
         return response
 
     def message_user(self, request, message, level=messages.INFO, *args, **kwargs):
-        # Add extra information to Django's messages
-        # ex: adding to the "Successfully added" message
-        note = getattr(request, "_basemap_note", None)
-        if note and level == messages.SUCCESS:
-            message = format_html("{} {}", message, note[0])
-            level = note[1]
-        super().message_user(request, message, level, *args, **kwargs)
+        from django.utils.html import format_html
+
+        send = super().message_user
+        image = getattr(request, "_submitted_image", None)
+        if image is None or level != messages.SUCCESS:
+            send(request, message, level, *args, **kwargs)
+            return
+
+        def send_if_submitted():
+            if image.status != BasemapImage.StatusChoices.FAILED:
+                note = format_html("{} It is being processed.", message)
+                send(request, note, level, *args, **kwargs)
+
+        # Hold Django's "added successfully" message until the Dask submission has run
+        transaction.on_commit(send_if_submitted)
 
     def changelist_view(self, request, extra_context=None):
         if not self._check_for_imagery_packages():
@@ -186,6 +209,9 @@ class BasemapImageAdmin(admin.ModelAdmin):
                 "Basemap image uploads require the optional 'rasterio' and "
                 "'large_image_source_rasterio' packages. Install them to upload images.",
             )
+        refresh_processing_basemaps(
+            BasemapImage.objects.all(),
+        )
         return super().changelist_view(request, extra_context=extra_context)
 
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
@@ -319,6 +345,10 @@ class BasemapCaptureAdmin(admin.ModelAdmin):
             return [_format_secure_service_as_basemap(capture.secure_source)]
 
         return []
+
+    def changelist_view(self, request, extra_context=None):
+        refresh_processing_basemaps(BasemapCapture.objects.all())
+        return super().changelist_view(request, extra_context)
 
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         capture = self.get_object(request, object_id) if object_id else None

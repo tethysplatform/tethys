@@ -237,6 +237,28 @@ def test_basemap_image_source_form_save_without_georeference(db):
     assert instance.georeference_bounds is None
 
 
+def test_basemap_image_source_form_save_new_file_clears_georeference(db):
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(buffer, "PNG")
+    upload = SimpleUploadedFile("new.png", buffer.getvalue())
+    source = BasemapImageSource(
+        source_file="original/old.png",
+        georeference_epsg=4326,
+        georeference_bounds=[0, 0, 1, 1],
+    )
+    form = BasemapImageSourceForm(
+        data={"order": "0", "georeference": ""},
+        files={"source_file": upload},
+        instance=source,
+    )
+    assert form.is_valid(), form.errors
+
+    instance = form.save(commit=False)
+
+    assert instance.georeference_epsg is None
+    assert instance.georeference_bounds is None
+
+
 def test_basemap_capture_form_fields():
     form = BasemapCaptureForm()
 
@@ -330,3 +352,13 @@ def test_needs_regeneration_empty_extra_row():
     assert form.is_valid(), form.errors
 
     assert form.needs_regeneration is False
+
+
+def test_needs_regeneration_order_changed(db):
+    source = BasemapImageSource(source_file="original/test.png", order=0)
+    form = BasemapImageSourceForm(
+        data={"order": "1", "georeference": ""}, instance=source
+    )
+    assert form.is_valid(), form.errors
+
+    assert form.needs_regeneration is True
