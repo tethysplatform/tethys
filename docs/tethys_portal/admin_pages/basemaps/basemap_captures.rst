@@ -27,7 +27,8 @@ permission, can make captures. The permission can be given to users or groups un
 ``AUTHENTICATION AND AUTHORIZATION``.
 
 Users who aren't staff can only add captures to apps they can access. By default that is every enabled app.
-To limit it, turn on restricted app access, then restart Tethys:
+To limit it, make sure ``TETHYS_PORTAL_CONFIG.ENABLE_OPEN_PORTAL`` is ``False``, since open portals override
+restricted app access. Then turn on restricted app access with this command and restart Tethys:
 
 .. code-block:: bash
 
