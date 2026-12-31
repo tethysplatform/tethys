@@ -161,7 +161,7 @@ def test_basemap_image_refresh_status_processing(mock_refresh):
     result = image.refresh_status()
 
     mock_refresh.assert_called_once_with(
-        image, image.apply_generation_result, "generation"
+        image, image.apply_generation_result, "generation", True
     )
     assert result == "processing"
 
@@ -295,7 +295,7 @@ def test_basemap_image_start_generation_saves_job(
 
     image.start_generation(mock.MagicMock())
 
-    mock_filter.assert_called_once_with(pk=image.pk)
+    mock_filter.assert_called_once_with(pk=image.pk, run_id=image.run_id)
     mock_filter.return_value.update.assert_called_once_with(job=mock_job)
 
 
@@ -320,6 +320,66 @@ def test_basemap_image_apply_generation_result(db, settings, tmp_path):
     assert image.srs == "3857"
     assert image.wkt == "TEST WKT"
     assert image.error_message == ""
+
+
+@mock.patch("tethys_basemaps.models.transaction.on_commit")
+@mock.patch.object(BasemapImage, "_run_generation")
+@mock.patch.object(
+    BasemapImage, "unique_output_name", return_value="generated/cog_run_1.tif"
+)
+def test_basemap_image_start_generation_dask(
+    mock_unique_output_name, mock_run_generation, mock_on_commit, db, settings, tmp_path
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+    image = BasemapImage.objects.create(name="Test Image")
+    source = BasemapImageSource.objects.create(
+        basemap=image, source_file="original/test.png"
+    )
+    mock_user = mock.MagicMock()
+    mock_request = mock.MagicMock()
+    mock_scheduler = mock.MagicMock()
+
+    image.start_generation(mock_user, mock_request, mock_scheduler)
+
+    mock_run_generation.assert_not_called()
+    mock_on_commit.assert_called_once()
+    submit = mock_on_commit.call_args.args[0]
+    submit()
+
+    mock_run_generation.assert_called_once_with(
+        [
+            {
+                "id": source.pk,
+                "path": str(tmp_path / "original/test.png"),
+                "bounds": None,
+                "epsg": None,
+            }
+        ],
+        "generated/cog_run_1.tif",
+        mock_user,
+        mock_request,
+        mock_scheduler,
+    )
+
+
+@mock.patch("tethys_basemaps.models.log")
+@mock.patch("tethys_basemaps.models.transaction.on_commit")
+@mock.patch.object(BasemapImage, "_run_generation", side_effect=Exception("Test error"))
+def test_basemap_image_start_generation_dask_error(
+    mock_run_generation, mock_on_commit, mock_log, db, settings, tmp_path
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+    image = BasemapImage.objects.create(name="Test Image")
+    BasemapImageSource.objects.create(basemap=image, source_file="original/test.png")
+
+    image.start_generation(mock.MagicMock(), dask_scheduler=mock.MagicMock())
+    submit = mock_on_commit.call_args.args[0]
+    submit()
+
+    mock_run_generation.assert_called_once()
+    mock_log.exception.assert_called_once_with(
+        f"Could not submit basemap image run {image.pk}"
+    )
 
 
 def test_basemap_image_apply_generation_result_keeps_georeference_epsg(
@@ -575,10 +635,14 @@ def test_basemap_capture_unique_output_name_no_slug(mock_storage):
     )
 
 
-@mock.patch.object(BasemapCapture, "save")
-def test_basemap_capture_apply_build_result(mock_save, settings, tmp_path):
+def test_basemap_capture_apply_build_result(db, settings, tmp_path):
     settings.MEDIA_ROOT = str(tmp_path)
-    capture = BasemapCapture(status=BasemapCapture.StatusChoices.PROCESSING)
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        min_zoom=0,
+        max_zoom=1,
+        status=BasemapCapture.StatusChoices.PROCESSING,
+    )
 
     capture.apply_build_result(
         {
@@ -588,22 +652,38 @@ def test_basemap_capture_apply_build_result(mock_save, settings, tmp_path):
         }
     )
 
+    capture.refresh_from_db()
     assert capture.mbtiles_file.name == "captures/test.mbtiles"
     assert capture.tile_format == "jpg"
     assert capture.status == BasemapCapture.StatusChoices.READY
     assert capture.error_message == ""
-    mock_save.assert_called_once()
 
 
-@mock.patch.object(BasemapCapture, "save")
-def test_basemap_capture_apply_build_result_failed(mock_save):
-    capture = BasemapCapture(status=BasemapCapture.StatusChoices.PROCESSING)
+def test_basemap_capture_apply_build_result_failed(db):
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        min_zoom=0,
+        max_zoom=1,
+        status=BasemapCapture.StatusChoices.PROCESSING,
+    )
 
     capture.apply_build_result({"ok": False, "error": "Test error"})
 
+    capture.refresh_from_db()
     assert capture.status == BasemapCapture.StatusChoices.FAILED
     assert capture.error_message == "Test error"
-    mock_save.assert_called_once()
+
+
+def test_basemap_capture_apply_build_result_not_processing(db):
+    capture = BasemapCapture.objects.create(
+        name="Test Capture",
+        min_zoom=0,
+        max_zoom=1,
+        status=BasemapCapture.StatusChoices.CANCELLED,
+    )
+    capture.apply_build_result({"ok": False, "error": "Test error"})
+    capture.refresh_from_db()
+    assert capture.status == BasemapCapture.StatusChoices.CANCELLED
 
 
 @mock.patch("tethys_basemaps.models.refresh_from_result_file")
@@ -612,7 +692,9 @@ def test_basemap_capture_refresh_status_processing(mock_refresh):
 
     result = capture.refresh_status()
 
-    mock_refresh.assert_called_once_with(capture, capture.apply_build_result, "capture")
+    mock_refresh.assert_called_once_with(
+        capture, capture.apply_build_result, "capture", True
+    )
     assert result == "processing"
 
 
@@ -986,6 +1068,28 @@ def test_basemap_image_largest_source_pixel_amount(db, settings, tmp_path):
     BasemapImageSource.objects.create(basemap=image, source_file="original/small.tif")
 
     assert image.get_largest_source_pixel_amount() == 200
+
+
+@mock.patch("rasterio.open")
+def test_basemap_image_largest_source_pixel_amount_error(mock_open, db):
+    from rasterio.errors import RasterioError
+    from pathlib import Path
+
+    image = BasemapImage.objects.create(name="Test Image")
+    for name in ("small.tif", "largest.tif", "medium.tif"):
+        BasemapImageSource.objects.create(basemap=image, source_file=f"original/{name}")
+
+    small = mock.MagicMock()
+    small.__enter__.return_value = mock.MagicMock(width=100, height=100)
+    medium = mock.MagicMock()
+    medium.__enter__.return_value = mock.MagicMock(width=300, height=200)
+
+    # The largest image can't be read, so it should be skipped
+    mock_open.side_effect = [small, RasterioError("Could not open largest.tif"), medium]
+
+    assert image.get_largest_source_pixel_amount() == 300 * 200
+    opened = [Path(call.args[0]).name for call in mock_open.call_args_list]
+    assert opened == ["small.tif", "largest.tif", "medium.tif"]
 
 
 def test_basemap_capture_uses_proxy():

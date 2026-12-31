@@ -4,7 +4,6 @@ from unittest import mock
 
 import pytest
 import requests
-from django.core import signing
 from large_image.exceptions import TileSourceXYZRangeError
 from rasterio.enums import ColorInterp
 
@@ -145,7 +144,9 @@ def test_capture_layer_headers_and_rate(mock_templates):
     assert result["fetch"] == {"max_requests_per_second": 20}
 
 
-@mock.patch("tethys_basemaps.views._capture_token", return_value="signed-token")
+@mock.patch(
+    "tethys_basemaps.views.create_capture_credential_token", return_value="signed-token"
+)
 @mock.patch("tethys_basemaps.views.source_tile_templates")
 def test_capture_layer_proxied_secure_source(mock_templates, mock_token, settings):
     settings.BASEMAP_WORKER_SERVER_URL = "http://tethys-internal:8000/"
@@ -175,7 +176,9 @@ def test_capture_layer_proxied_unexpected_url(mock_reverse):
         views._capture_layer(mock.MagicMock(), capture, mock.MagicMock(), 10)
 
 
-@mock.patch("tethys_basemaps.views._capture_token", return_value="signed-token")
+@mock.patch(
+    "tethys_basemaps.views.create_capture_credential_token", return_value="signed-token"
+)
 @mock.patch("tethys_basemaps.views.source_tile_templates")
 def test_capture_layer_direct_secure_source(mock_templates, mock_token, settings):
     settings.BASEMAP_WORKER_SERVER_URL = "http://tethys-internal:8000"
@@ -197,28 +200,6 @@ def test_capture_layer_direct_secure_source(mock_templates, mock_token, settings
     assert views.SECURE_CAPTURE_FETCH["max_requests_per_second"] == 50  # not changed
 
 
-def test_worker_url_setting(settings):
-    settings.BASEMAP_WORKER_SERVER_URL = "http://tethys-internal:8000/"
-    request = mock.MagicMock()
-
-    result = views._worker_url(request, "/basemaps/captures/credentials/")
-
-    assert result == "http://tethys-internal:8000/basemaps/captures/credentials/"
-    request.build_absolute_uri.assert_not_called()
-
-
-def test_worker_url_browser_address(settings):
-    settings.BASEMAP_WORKER_SERVER_URL = ""
-    request = mock.MagicMock()
-
-    result = views._worker_url(request, "/basemaps/captures/credentials/")
-
-    request.build_absolute_uri.assert_called_once_with(
-        "/basemaps/captures/credentials/"
-    )
-    assert result == request.build_absolute_uri.return_value
-
-
 def test_credential_user():
     capture = mock.MagicMock()
     fallback = mock.MagicMock()
@@ -228,32 +209,8 @@ def test_credential_user():
     assert views._credential_user(capture, fallback) == fallback
 
 
-def _token_request(capture_pk=1, file_name="basemaps/captures/test.mbtiles", user_pk=2):
-    capture = mock.MagicMock(pk=capture_pk)
-    capture.mbtiles_file.name = file_name
-    token = views._capture_token(capture, mock.MagicMock(pk=user_pk))
-    return mock.MagicMock(method="POST", headers={"Authorization": f"Bearer {token}"})
-
-
-def _processing_capture(file_name="basemaps/captures/test.mbtiles"):
-    capture = mock.MagicMock(status=BasemapCapture.StatusChoices.PROCESSING)
-    capture.mbtiles_file.name = file_name
-    return capture
-
-
-def test_capture_token_is_signed():
-    request = _token_request()
-    token = request.headers["Authorization"].split(" ", 1)[1]
-
-    claim = signing.loads(token, salt=views.CREDENTIAL_TOKEN_SALT)
-
-    assert claim == {"capture": 1, "file": "basemaps/captures/test.mbtiles", "user": 2}
-    with pytest.raises(signing.BadSignature):
-        signing.loads(token, salt="some.other.salt")
-
-
-@pytest.mark.parametrize("header", ["", "Bearer", "Basic abc", "Bearer not-a-token"])
-def test_capture_from_token_bad_token(header):
+@pytest.mark.parametrize("header", ["", "Bearer", "Basic abc"])
+def test_capture_from_token_bad_header(header):
     request = mock.MagicMock(headers={"Authorization": header} if header else {})
 
     capture, user, error = views._capture_from_token(request)
@@ -262,102 +219,106 @@ def test_capture_from_token_bad_token(header):
     assert error.status_code == 401
 
 
-@mock.patch("tethys_basemaps.views.signing.loads", side_effect=signing.SignatureExpired)
-def test_capture_from_token_expired(mock_loads, settings):
-    settings.BASEMAP_CAPTURE_CREDENTIAL_MAX_AGE = 60
+@mock.patch(
+    "tethys_basemaps.views.get_capture_from_credential_token",
+    return_value=(None, None, "This capture run is no longer processing.", 410),
+)
+def test_capture_from_token_error(mock_get):
+    request = mock.MagicMock(headers={"Authorization": "Bearer abc"})
 
-    _, _, error = views._capture_from_token(_token_request())
+    capture, user, error = views._capture_from_token(request)
 
-    assert mock_loads.call_args.kwargs["max_age"] == 60
-    assert error.status_code == 401
-    assert json.loads(error.content) == {"error": "Invalid or expired capture token."}
-
-
-@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_from_token_capture_missing(mock_captures):
-    mock_captures.select_related.return_value.filter.return_value.first.return_value = (
-        None
-    )
-
-    _, _, error = views._capture_from_token(_token_request())
-
+    mock_get.assert_called_once_with("abc")
+    assert capture is None and user is None
     assert error.status_code == 410
+    assert json.loads(error.content) == {
+        "error": "This capture run is no longer processing."
+    }
 
 
-@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_from_token_run_finished(mock_captures):
-    capture = _processing_capture()
-    capture.status = BasemapCapture.StatusChoices.CANCELLED
-    mock_captures.select_related.return_value.filter.return_value.first.return_value = (
-        capture
+@mock.patch("tethys_basemaps.views.get_capture_from_credential_token")
+def test_capture_from_token(mock_get):
+    capture, user = mock.MagicMock(), mock.MagicMock()
+    mock_get.return_value = (capture, user, None, None)
+    request = mock.MagicMock(headers={"Authorization": "Bearer abc"})
+
+    assert views._capture_from_token(request) == (capture, user, None)
+
+
+@mock.patch("tethys_basemaps.views.get_basemap_from_completion_token")
+def test_job_complete(mock_get):
+    request = mock.MagicMock(method="POST", headers={"Authorization": "Bearer abc"})
+
+    response = views.job_complete(request)
+
+    mock_get.assert_called_once_with("abc")
+    mock_get.return_value.refresh_status.assert_called_once_with(check_dask=False)
+    assert response.status_code == 204
+
+
+@mock.patch(
+    "tethys_basemaps.views.get_basemap_from_completion_token", return_value=None
+)
+def test_job_complete_unknown_token(mock_get):
+    request = mock.MagicMock(method="POST", headers={"Authorization": "Bearer abc"})
+
+    # Same answer either way, so it doesn't reveal which basemaps exist
+    assert views.job_complete(request).status_code == 204
+
+
+@mock.patch("tethys_basemaps.views.get_basemap_from_completion_token")
+def test_job_complete_no_token(mock_get):
+    request = mock.MagicMock(method="POST", headers={})
+
+    assert views.job_complete(request).status_code == 204
+    mock_get.assert_not_called()
+
+
+@mock.patch("tethys_basemaps.views.delete_safely")
+@mock.patch("tethys_basemaps.views._mark_basemap_as_failed", return_value=True)
+@mock.patch("tethys_basemaps.views.get_basemap_from_completion_token")
+def test_job_complete_error_and_failed(mock_get, mock_mark, mock_delete):
+    request = mock.MagicMock(
+        method="POST",
+        headers={"Authorization": "Bearer abc"},
+        body=json.dumps({"error": "ValueError: Test error"}),
+    )
+    mock_basemap = mock_get.return_value
+
+    response = views.job_complete(request)
+
+    mock_mark.assert_called_once_with(
+        mock_basemap,
+        "The job failed on the Dask worker before it could save its result.\n"
+        "ValueError: Test error",
+    )
+    mock_delete.assert_called_once_with(mock_basemap.progress_path)
+    assert response.status_code == 204
+
+
+@mock.patch("tethys_basemaps.views.delete_safely")
+@mock.patch("tethys_basemaps.views._mark_basemap_as_failed")
+@mock.patch("tethys_basemaps.views.get_basemap_from_completion_token")
+def test_job_complete_run_replaced(mock_get, mock_mark, mock_delete):
+    mock_basemap = mock_get.return_value
+    mock_basemap.run_id = "old-run"
+
+    def replace_run(check_dask):
+        mock_basemap.run_id = "new-run"
+
+    mock_basemap.refresh_status.side_effect = replace_run
+    request = mock.MagicMock(
+        method="POST",
+        headers={"Authorization": "Bearer abc"},
+        body=json.dumps({"error": "ValueError: Test error"}),
     )
 
-    _, _, error = views._capture_from_token(_token_request())
+    response = views.job_complete(request)
 
-    assert error.status_code == 410
-
-
-@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_from_token_earlier_run(mock_captures):
-    # A restart gives the capture a new file, so the old run's token stops working
-    capture = _processing_capture(file_name="basemaps/captures/test_abc1234.mbtiles")
-    mock_captures.select_related.return_value.filter.return_value.first.return_value = (
-        capture
-    )
-
-    _, _, error = views._capture_from_token(_token_request())
-
-    assert error.status_code == 410
-
-
-@mock.patch("tethys_basemaps.views.can_capture", return_value=False)
-@mock.patch("tethys_basemaps.views.get_user_model")
-@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_from_token_user_cannot_capture(
-    mock_captures, mock_user_model, mock_can_capture
-):
-    mock_captures.select_related.return_value.filter.return_value.first.return_value = (
-        _processing_capture()
-    )
-
-    _, _, error = views._capture_from_token(_token_request())
-
-    mock_user_model.return_value.objects.filter.assert_called_once_with(pk=2)
-    assert error.status_code == 403
-
-
-@mock.patch("tethys_basemaps.views.can_capture", return_value=True)
-@mock.patch("tethys_basemaps.views.get_user_model")
-@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_from_token_source_deleted(
-    mock_captures, mock_user_model, mock_can_capture
-):
-    capture = _processing_capture()
-    capture.source = None
-    capture.secure_source = None
-    mock_captures.select_related.return_value.filter.return_value.first.return_value = (
-        capture
-    )
-
-    _, _, error = views._capture_from_token(_token_request())
-
-    assert error.status_code == 409
-
-
-@mock.patch("tethys_basemaps.views.can_capture", return_value=True)
-@mock.patch("tethys_basemaps.views.get_user_model")
-@mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_from_token(mock_captures, mock_user_model, mock_can_capture):
-    capture = _processing_capture()
-    mock_captures.select_related.return_value.filter.return_value.first.return_value = (
-        capture
-    )
-    user = mock_user_model.return_value.objects.filter.return_value.first.return_value
-
-    result = views._capture_from_token(_token_request())
-
-    mock_captures.select_related.return_value.filter.assert_called_once_with(pk=1)
-    assert result == (capture, user, None)
+    # The old run's error must not fail the new run
+    mock_mark.assert_not_called()
+    mock_delete.assert_not_called()
+    assert response.status_code == 204
 
 
 def test_concurrency_for(settings):
@@ -837,12 +798,15 @@ def test_capture_upload_with_job(
 
     views.capture_upload(mock_request)
 
-    mock_captures.filter.assert_called_once_with(pk=mock_capture.pk)
+    mock_captures.filter.assert_called_once_with(
+        pk=mock_capture.pk, run_id=mock_capture.run_id
+    )
     mock_captures.filter.return_value.update.assert_called_once_with(
         job=mock_run.return_value
     )
 
 
+@mock.patch("tethys_basemaps.views._mark_basemap_as_failed")
 @mock.patch("tethys_basemaps.views._capture_response")
 @mock.patch(
     "tethys_basemaps.views.run_basemap_task", side_effect=Exception("Test error")
@@ -858,6 +822,7 @@ def test_capture_upload_build_error(
     mock_captures,
     mock_run,
     mock_capture_response,
+    mock_mark,
 ):
     mock_basemaps.filter.return_value.exists.return_value = False
     mock_request = mock.MagicMock(
@@ -866,9 +831,8 @@ def test_capture_upload_build_error(
 
     views.capture_upload(mock_request)
 
-    mock_captures.filter.return_value.update.assert_called_once_with(
-        status=BasemapCapture.StatusChoices.FAILED, error_message="Test error"
-    )
+    mock_mark.assert_called_once_with(mock_captures.create.return_value, "Test error")
+    mock_captures.filter.return_value.update.assert_not_called()
 
 
 @mock.patch("tethys_basemaps.views._get_capture_app")
@@ -1338,10 +1302,11 @@ def test_capture_server_secure_source_default_rate(
     assert create_kwargs["max_requests_per_second"] == 50
 
 
+@mock.patch("tethys_basemaps.views.build_completion_details")
 @mock.patch("tethys_basemaps.views._capture_layer")
 @mock.patch("tethys_basemaps.views.run_basemap_task")
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_submit_server_download(mock_captures, mock_run, mock_layer):
+def test_submit_server_download(mock_captures, mock_run, mock_layer, mock_notify):
     mock_capture = mock.MagicMock(
         pk=1,
         min_x=0,
@@ -1381,6 +1346,7 @@ def test_submit_server_download(mock_captures, mock_run, mock_layer):
         result_path=mock_capture.result_path,
         non_dask_result_handler=mock_capture.apply_build_result,
         dask_scheduler=mock_capture.dask_scheduler,
+        notify=mock_notify.return_value,
         progress_path=mock_capture.progress_path,
         concurrency=views._concurrency_for(None),
         cancel_path=mock_capture.cancel_path,
@@ -1393,11 +1359,16 @@ def test_submit_server_download(mock_captures, mock_run, mock_layer):
 
 
 @pytest.mark.parametrize("saved_rate", [None, 50])
+@mock.patch("tethys_basemaps.views.build_completion_details")
 @mock.patch("tethys_basemaps.views._capture_layer")
 @mock.patch("tethys_basemaps.views.run_basemap_task")
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
 def test_submit_server_download_proxy_rate_cap(
-    mock_captures, mock_run, mock_layer, saved_rate
+    mock_captures,
+    mock_run,
+    mock_layer,
+    mock_notify,
+    saved_rate,
 ):
     # e.g. a capture saved before the proxy was turned on for its service
     mock_capture = mock.MagicMock(max_requests_per_second=saved_rate, uses_proxy=True)
@@ -1410,10 +1381,13 @@ def test_submit_server_download_proxy_rate_cap(
     assert mock_run.call_args.kwargs["concurrency"] == views._concurrency_for(cap)
 
 
+@mock.patch("tethys_basemaps.views.build_completion_details")
 @mock.patch("tethys_basemaps.views._capture_layer")
 @mock.patch("tethys_basemaps.views.run_basemap_task")
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_submit_server_download_resume(mock_captures, mock_run, mock_layer):
+def test_submit_server_download_resume(
+    mock_captures, mock_run, mock_layer, mock_notify
+):
     mock_capture = mock.MagicMock(max_requests_per_second=None, uses_proxy=False)
 
     views._submit_server_download(
@@ -1423,41 +1397,42 @@ def test_submit_server_download_resume(mock_captures, mock_run, mock_layer):
     assert mock_run.call_args.kwargs["resume"] is True
 
 
+@mock.patch("tethys_basemaps.views._mark_basemap_as_failed")
+@mock.patch("tethys_basemaps.views.build_completion_details")
+@mock.patch("tethys_basemaps.views._capture_layer")
 @mock.patch(
     "tethys_basemaps.views.run_basemap_task", side_effect=Exception("Test error")
 )
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_submit_server_download_error(mock_captures, mock_run):
+def test_submit_server_download_error(
+    mock_captures, mock_run, mock_layer, mock_notify, mock_mark
+):
     mock_capture = mock.MagicMock(
         pk=1, max_requests_per_second=None, uses_proxy=False, secure_source=None
     )
 
-    with mock.patch(
-        "tethys_basemaps.views.source_tile_templates", return_value=(["u"], {})
-    ):
-        views._submit_server_download(mock_capture, mock.MagicMock(), mock.MagicMock())
+    views._submit_server_download(mock_capture, mock.MagicMock(), mock.MagicMock())
 
-    mock_captures.filter.assert_called_once_with(pk=1)
-    mock_captures.filter.return_value.update.assert_called_once_with(
-        status=BasemapCapture.StatusChoices.FAILED, error_message="Test error"
-    )
+    mock_mark.assert_called_once_with(mock_capture, "Test error")
+    mock_captures.filter.return_value.update.assert_not_called()
     mock_capture.refresh_from_db.assert_called_once()
 
 
+@mock.patch("tethys_basemaps.views._mark_basemap_as_failed")
 @mock.patch(
     "tethys_basemaps.views._capture_layer", side_effect=ValueError("Test error")
 )
 @mock.patch("tethys_basemaps.views.run_basemap_task")
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_submit_server_download_layer_error(mock_captures, mock_run, mock_layer):
+def test_submit_server_download_layer_error(
+    mock_captures, mock_run, mock_layer, mock_mark
+):
     mock_capture = mock.MagicMock(pk=1, max_requests_per_second=None, uses_proxy=False)
 
     views._submit_server_download(mock_capture, mock.MagicMock(), mock.MagicMock())
 
     mock_run.assert_not_called()
-    mock_captures.filter.return_value.update.assert_called_once_with(
-        status=BasemapCapture.StatusChoices.FAILED, error_message="Test error"
-    )
+    mock_mark.assert_called_once_with(mock_capture, "Test error")
 
 
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
@@ -1637,13 +1612,24 @@ def test_capture_restart_source_error(mock_captures, mock_templates):
     mock_captures.filter.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "status, run_id", [("processing", "old-run"), ("failed", "new-run")]
+)
+@pytest.mark.django_db
 @mock.patch("tethys_basemaps.views._submit_server_download")
 @mock.patch("tethys_basemaps.views.source_tile_templates", return_value=([], {}))
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
-def test_capture_restart_not_claimed(mock_captures, mock_templates, mock_submit):
+def test_capture_restart_not_claimed(
+    mock_captures, mock_templates, mock_submit, status, run_id
+):
     mock_capture = mock_captures.select_related.return_value.get.return_value
     mock_capture.restart_problem.return_value = None
-    mock_captures.filter.return_value.update.return_value = 0
+    mock_capture.status = "failed"
+    mock_capture.run_id = "old-run"
+    # Someone else changed the capture after this request loaded it
+    mock_captures.select_for_update.return_value.get.return_value = mock.MagicMock(
+        status=status, run_id=run_id
+    )
 
     response = views.capture_restart(mock.MagicMock(method="POST"), 1)
 
@@ -1651,22 +1637,30 @@ def test_capture_restart_not_claimed(mock_captures, mock_templates, mock_submit)
     assert json.loads(response.content) == {
         "error": "The capture changed while restarting. Refresh and try again."
     }
+    mock_captures.filter.assert_not_called()
     mock_submit.assert_not_called()
 
 
+@pytest.mark.django_db
+@mock.patch("tethys_basemaps.views.create_new_run_id", return_value="new-run")
 @mock.patch("tethys_basemaps.views._capture_response")
 @mock.patch("tethys_basemaps.views.count_tiles", return_value=2)
 @mock.patch("tethys_basemaps.views._submit_server_download")
 @mock.patch("tethys_basemaps.views.source_tile_templates")
 @mock.patch("tethys_basemaps.views.BasemapCapture.objects")
 def test_capture_restart(
-    mock_captures, mock_templates, mock_submit, mock_count_tiles, mock_capture_response
+    mock_captures,
+    mock_templates,
+    mock_submit,
+    mock_count_tiles,
+    mock_capture_response,
+    mock_new_run_id,
 ):
     mock_capture = mock_captures.select_related.return_value.get.return_value
     mock_capture.restart_problem.return_value = None
     mock_capture.can_resume.return_value = False
     mock_templates.return_value = (["https://test/{z}/{x}/{y}"], {"X-Test": "1"})
-    mock_captures.filter.return_value.update.return_value = 1
+    mock_captures.select_for_update.return_value.get.return_value = mock_capture
     mock_request = mock.MagicMock(method="POST")
 
     response = views.capture_restart(mock_request, 1)
@@ -1674,13 +1668,13 @@ def test_capture_restart(
     mock_captures.select_related.assert_called_once_with("source", "secure_source")
     # Checked with the account of the user who started the capture
     mock_templates.assert_called_once_with(mock_capture.source, mock_capture.created_by)
-    mock_captures.filter.assert_called_once_with(
-        pk=mock_capture.pk, status=mock_capture.status
-    )
+    mock_captures.filter.assert_called_once_with(pk=mock_capture.pk)
     mock_captures.filter.return_value.update.assert_called_once_with(
+        run_id="new-run",
         status=BasemapCapture.StatusChoices.PROCESSING,
         error_message="",
         job=None,
+        updated_at=mock.ANY,
         mbtiles_file=mock_capture.unique_output_name.return_value,
     )
     mock_capture.refresh_from_db.assert_called_once()
@@ -1701,6 +1695,8 @@ def test_capture_restart(
     assert response == mock_capture_response.return_value
 
 
+@pytest.mark.django_db
+@mock.patch("tethys_basemaps.views.create_new_run_id", return_value="new-run")
 @mock.patch("tethys_basemaps.views.remove_files")
 @mock.patch("tethys_basemaps.views._capture_response")
 @mock.patch("tethys_basemaps.views.count_tiles", return_value=2)
@@ -1714,18 +1710,23 @@ def test_capture_restart_resume(
     mock_count_tiles,
     mock_capture_response,
     mock_remove_files,
+    mock_new_run_id,
 ):
     mock_capture = mock_captures.select_related.return_value.get.return_value
     mock_capture.restart_problem.return_value = None
     mock_capture.can_resume.return_value = True
-    mock_captures.filter.return_value.update.return_value = 1
+    mock_captures.select_for_update.return_value.get.return_value = mock_capture
     mock_request = mock.MagicMock(method="POST")
 
     views.capture_restart(mock_request, 1)
 
     # A resumed run keeps its file, so it keeps its tiles
     mock_captures.filter.return_value.update.assert_called_once_with(
-        status=BasemapCapture.StatusChoices.PROCESSING, error_message="", job=None
+        run_id="new-run",
+        status=BasemapCapture.StatusChoices.PROCESSING,
+        error_message="",
+        job=None,
+        updated_at=mock.ANY,
     )
     mock_remove_files.assert_called_once_with(
         mock_capture.result_path, mock_capture.progress_path, mock_capture.cancel_path
@@ -1735,6 +1736,7 @@ def test_capture_restart_resume(
     )
 
 
+@pytest.mark.django_db
 @mock.patch("tethys_basemaps.views._capture_response")
 @mock.patch("tethys_basemaps.views.count_tiles", return_value=2)
 @mock.patch("tethys_basemaps.views._submit_server_download")
@@ -1747,12 +1749,13 @@ def test_capture_restart_creator_deleted(
     mock_capture.restart_problem.return_value = None
     mock_capture.can_resume.return_value = False
     mock_capture.created_by = None
-    mock_captures.filter.return_value.update.return_value = 1
+    mock_captures.select_for_update.return_value.get.return_value = mock_capture
     mock_request = mock.MagicMock(method="POST")
 
     views.capture_restart(mock_request, 1)
 
     mock_templates.assert_called_once_with(mock_capture.source, mock_request.user)
+    mock_submit.assert_called_once()
 
 
 def test_capture_server_cannot_capture():
