@@ -588,16 +588,82 @@ def _rgb_bands(src):
     return (color[:3] if len(color) >= 3 else [color[0]] * 3), None
 
 
-def _to_byte(data):
-    """Clip a band to 0-255 so every image in a mosaic shares one data type."""
+def _get_display_range(paths, cancel_path=None):
+    """
+    Returns the (low, high) values to stretch to 0-255 for images that aren't 8-bit, or None if no
+    stretching is needed. All images share one range so their brightness matches across the mosaic.
+    Raises BasemapTaskCancelled if the cancel file at cancel_path exists to avoid unnecessary computation.
+    """
+    import numpy as np
+    import rasterio
+    from rasterio.errors import NotGeoreferencedWarning
+
+    minimums, maximums, lows, highs = [], [], [], []
+    for path in paths:
+        # Check if the task has been cancelled before processing this path.
+        # If the cancel file exists, raise BasemapTaskCancelled to stop processing.
+        _check_cancel(cancel_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", NotGeoreferencedWarning)
+            src = rasterio.open(path)
+
+        with src:
+            band_indexes, colormap = _rgb_bands(src)
+            indexes = sorted(set(band_indexes))
+            # 8-bit images are already 0-255, and paletted values are
+            # color IDs and not brightness, so neither needs stretching
+            if colormap or all(src.dtypes[i - 1] == "uint8" for i in indexes):
+                continue
+
+            # Downscale the image if it's large to speed up percentile computation
+            shrink = max(src.width, src.height, 1024) / 1024
+            shape = (
+                len(indexes),
+                max(1, int(src.height / shrink)),
+                max(1, int(src.width / shrink)),
+            )
+            values = src.read(indexes, out_shape=shape, masked=True).compressed()
+
+        values = values[np.isfinite(values)]
+        if values.size:
+            # Use the 2nd and 98th percentiles as the dark and bright ends, so
+            # a few extreme pixels don't affect the range
+            low, high = np.percentile(values, (2, 98))
+            lows.append(float(low))
+            highs.append(float(high))
+            minimums.append(float(values.min()))
+            maximums.append(float(values.max()))
+
+    if not lows:
+        return None
+    # If all images are within the 0-255 range, no stretching is needed.
+    if min(minimums) >= 0 and 1 < max(maximums) <= 255:
+        return None
+
+    low, high = min(lows), max(highs)
+    # If low and high are the same value, fall back to the absolute minimum and maximum values.
+    if high <= low:
+        low, high = min(minimums), max(maximums)
+    return (low, high) if high > low else None
+
+
+def _to_byte(data, display_range=None):
+    """
+    Convert a band to 8-bit so every image in a mosaic shares one data type. If
+    display_range is given, its low becomes 0 and its high becomes 255. Anything
+    outside 0-255 is clipped.
+    """
     import numpy as np
 
     if data.dtype == np.uint8:
         return data
+    if display_range:
+        low, high = display_range
+        data = np.nan_to_num((data.astype(np.float64) - low) * (255.0 / (high - low)))
     return np.clip(data, 0, 255).astype(np.uint8)
 
 
-def _warp_source(source, out_path, cancel_path):
+def _warp_source(source, out_path, cancel_path, display_range=None):
     """
     Reproject one source image to a web mercator RGB GeoTIFF at out_path, with
     a mask marking where the image is. Transparent parts are blended onto white.
@@ -671,7 +737,8 @@ def _warp_source(source, out_path, cancel_path):
             for index in band_indexes:
                 if index not in warped:
                     _check_cancel(cancel_path)
-                    warped[index] = warp(_to_byte(src.read(index)), Resampling.bilinear)
+                    data = _to_byte(src.read(index), display_range)
+                    warped[index] = warp(data, Resampling.bilinear)
                 bands.append(warped[index])
 
     # Blend partly transparent pixels onto white, so overlaps match the gap fill
@@ -723,11 +790,17 @@ def build_cog(
         from rasterio.merge import merge
         from rasterio.shutil import copy as rio_copy
 
+        display_range = _get_display_range(
+            (source["path"] for source in sources), cancel_path
+        )
+
         with tempfile.TemporaryDirectory() as tmpdir:
             warped_paths, source_epsgs, resolutions = [], {}, []
             for n, source in enumerate(sources):
                 warped = str(Path(tmpdir) / f"warped_{n}.tif")
-                info = _warp_source(source, warped, cancel_path)
+                info = _warp_source(
+                    source, warped, cancel_path, display_range=display_range
+                )
                 warped_paths.append(warped)
                 source_epsgs[str(source["id"])] = info["epsg"]
                 resolutions.append(info["res"])

@@ -1347,6 +1347,15 @@ def test_to_byte_clips_other_types():
     assert result.tolist() == [0, 100, 255]
 
 
+def test_to_byte_display_range():
+    # A range of 510 scales by exactly 0.5; values outside the range are clipped
+    data = numpy.array([-100, -5, 95, 505, 600], dtype="int16")
+    result = tasks._to_byte(data, display_range=(-5, 505))
+
+    assert result.dtype == numpy.uint8
+    assert result.tolist() == [0, 0, 50, 255, 255]
+
+
 def test_warp_source_georeferenced(tmp_path):
     source_path = tmp_path / "source.tif"
     with rasterio.open(
@@ -1527,6 +1536,171 @@ def test_warp_source_cancelled(tmp_path):
         tasks._warp_source({"path": str(source_path)}, str(out_path), str(cancel_path))
 
     assert not out_path.exists()
+
+
+def test_get_display_range_skips_8_bit(tmp_path):
+    source_path = tmp_path / "source.tif"
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=4, height=4, count=1, dtype="uint8"
+    ) as dst:
+        dst.write(numpy.full((1, 4, 4), 100, dtype="uint8"))
+
+    assert tasks._get_display_range([str(source_path)]) is None
+
+
+def test_get_display_range_skips_palette(tmp_path):
+    source_path = tmp_path / "source.tif"
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=10, height=10, count=1, dtype="uint16"
+    ) as dst:
+        dst.write(numpy.arange(1000, 1100, dtype="uint16").reshape(1, 10, 10))
+        dst.write_colormap(1, {0: (0, 0, 0, 255), 1: (255, 0, 0, 255)})
+
+    assert tasks._get_display_range([str(source_path)]) is None
+
+
+def test_get_display_range_already_display_values(tmp_path):
+    source_path = tmp_path / "source.tif"
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=16, height=16, count=1, dtype="uint16"
+    ) as dst:
+        dst.write(numpy.arange(256, dtype="uint16").reshape(1, 16, 16))
+
+    assert tasks._get_display_range([str(source_path)]) is None
+
+
+def test_get_display_range_ignores_extreme_pixels(tmp_path):
+    source_path = tmp_path / "source.tif"
+    data = numpy.linspace(1000, 3000, 10000).astype("uint16").reshape(1, 100, 100)
+    data[0, 0, 0] = 0
+    data[0, 0, 1] = 65535
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=100, height=100, count=1, dtype="uint16"
+    ) as dst:
+        dst.write(data)
+
+    low, high = tasks._get_display_range([str(source_path)])
+
+    assert low == pytest.approx(1040, abs=2)
+    assert high == pytest.approx(2960, abs=2)
+
+
+def test_get_display_range_shared_by_all_images(tmp_path):
+    dark_path = tmp_path / "dark.tif"
+    with rasterio.open(
+        dark_path, "w", driver="GTiff", width=100, height=100, count=1, dtype="uint16"
+    ) as dst:
+        data = numpy.linspace(0, 2000, 10000).astype("uint16")
+        dst.write(data.reshape(1, 100, 100))
+    bright_path = tmp_path / "bright.tif"
+    with rasterio.open(
+        bright_path, "w", driver="GTiff", width=100, height=100, count=1, dtype="uint16"
+    ) as dst:
+        data = numpy.linspace(1000, 4000, 10000).astype("uint16")
+        dst.write(data.reshape(1, 100, 100))
+
+    low, high = tasks._get_display_range([str(dark_path), str(bright_path)])
+
+    assert low == pytest.approx(40, abs=2)  # from the dark image
+    assert high == pytest.approx(3940, abs=2)  # from the bright image
+
+
+def test_get_display_range_zero_to_one(tmp_path):
+    source_path = tmp_path / "source.tif"
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=10, height=10, count=1, dtype="float32"
+    ) as dst:
+        dst.write(numpy.linspace(0, 1, 100, dtype="float32").reshape(1, 10, 10))
+
+    low, high = tasks._get_display_range([str(source_path)])
+
+    assert low == pytest.approx(0.02)
+    assert high == pytest.approx(0.98)
+
+
+def test_get_display_range_ignores_empty_pixels(tmp_path):
+    source_path = tmp_path / "source.tif"
+    data = numpy.full((1, 10, 10), 500, dtype="float32")
+    data[0, 5:] = 900
+    data[0, 0] = -9999  # nodata
+    data[0, 1] = numpy.nan
+    with rasterio.open(
+        source_path,
+        "w",
+        driver="GTiff",
+        width=10,
+        height=10,
+        count=1,
+        dtype="float32",
+        nodata=-9999,
+    ) as dst:
+        dst.write(data)
+
+    assert tasks._get_display_range([str(source_path)]) == (500, 900)
+
+
+def test_get_display_range_no_valid_pixels(tmp_path):
+    source_path = tmp_path / "source.tif"
+    with rasterio.open(
+        source_path,
+        "w",
+        driver="GTiff",
+        width=4,
+        height=4,
+        count=1,
+        dtype="uint16",
+        nodata=0,
+    ) as dst:
+        dst.write(numpy.zeros((1, 4, 4), dtype="uint16"))
+
+    assert tasks._get_display_range([str(source_path)]) is None
+
+
+def test_get_display_range_mostly_one_value(tmp_path):
+    source_path = tmp_path / "source.tif"
+    data = numpy.full((1, 100, 100), 500, dtype="uint16")
+    data[0, 0, 0] = 900
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=100, height=100, count=1, dtype="uint16"
+    ) as dst:
+        dst.write(data)
+
+    # Both percentiles are 500, so it uses the smallest and largest values
+    assert tasks._get_display_range([str(source_path)]) == (500, 900)
+
+
+def test_get_display_range_all_one_value(tmp_path):
+    source_path = tmp_path / "source.tif"
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=4, height=4, count=1, dtype="uint16"
+    ) as dst:
+        dst.write(numpy.full((1, 4, 4), 500, dtype="uint16"))
+
+    assert tasks._get_display_range([str(source_path)]) is None
+
+
+def test_get_display_range_large_image(tmp_path):
+    source_path = tmp_path / "source.tif"
+    data = numpy.linspace(0, 4000, 5000).astype("uint16")
+    with rasterio.open(
+        source_path, "w", driver="GTiff", width=5000, height=2, count=1, dtype="uint16"
+    ) as dst:
+        dst.write(numpy.tile(data, (1, 2, 1)))
+
+    low, high = tasks._get_display_range([str(source_path)])
+
+    # Read from a smaller copy, so the range is close but not exact
+    assert low == pytest.approx(80, abs=10)
+    assert high == pytest.approx(3920, abs=10)
+
+
+def test_get_display_range_cancelled(tmp_path):
+    cancel_path = tmp_path / "test.cancel"
+    cancel_path.touch()
+
+    # The image doesn't exist, so this would fail differently if it were opened
+    with pytest.raises(tasks.BasemapTaskCancelled):
+        tasks._get_display_range([str(tmp_path / "missing.tif")], str(cancel_path))
 
 
 @mock.patch("tethys_basemaps.tasks.notify_completion")
