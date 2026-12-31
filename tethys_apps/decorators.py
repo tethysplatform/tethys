@@ -236,3 +236,14 @@ def permission_required(*args, **kwargs):
         return wraps(controller_func)(_wrapped_controller)
 
     return decorator
+
+
+def mfa_exempt(view_func):
+    """
+    Mark a view as exempt from the MFA_REQUIRED check in TethysMfaRequiredMiddleware.
+
+    Use only on views that authenticate requests themselves without a user session
+    like tokens used by background workers
+    """
+    view_func.mfa_exempt = True
+    return view_func

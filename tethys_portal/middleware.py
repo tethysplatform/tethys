@@ -13,7 +13,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.shortcuts import redirect
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
 from tethys_cli.cli_colors import pretty_output, FG_WHITE
 from tethys_apps.utilities import get_active_app, user_can_access_app
 from tethys_portal.views.error import handler_404
@@ -135,8 +135,20 @@ class TethysMfaRequiredMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    @staticmethod
+    def _is_mfa_exempt(request):
+        try:
+            match = resolve(request.path_info, getattr(request, "urlconf", None))
+        except Resolver404:
+            return False
+        return getattr(match.func, "mfa_exempt", False)
+
     def __call__(self, request):
         mfa_required = getattr(settings, "MFA_REQUIRED", False)
+        # Skip MFA check if the view is marked as MFA exempt
+        if mfa_required and self._is_mfa_exempt(request):
+            return self.get_response(request)
+
         sso_mfa_required = getattr(settings, "SSO_MFA_REQUIRED", False)
         admin_mfa_required = getattr(settings, "ADMIN_MFA_REQUIRED", True)
 

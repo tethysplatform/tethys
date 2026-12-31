@@ -19,9 +19,8 @@ import uuid
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
-from django.contrib.auth import get_user_model
-from django.core import signing
 from django.core.files.storage import default_storage
+from django.db import transaction
 from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
@@ -30,20 +29,26 @@ from django.http import (
     JsonResponse,
 )
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from tethys_apps.decorators import login_required
+from tethys_apps.decorators import login_required, mfa_exempt
 from tethys_apps.models import TethysApp
 from tethys_basemaps.capture_sources import BrowserOnlySource, source_tile_templates
-from tethys_basemaps.jobs import run_basemap_task
+from tethys_basemaps.jobs import (
+    _mark_basemap_as_failed,
+    delete_safely,
+    run_basemap_task,
+)
 from tethys_basemaps.models import (
     PortalBasemap,
     PortalBasemapSource,
     BasemapCapture,
     BasemapImage,
     BasemapImageSource,
+    create_new_run_id,
     remove_files,
 )
 from tethys_basemaps.permissions import (
@@ -59,6 +64,13 @@ from tethys_basemaps.tasks import (
     fetch_and_build_mbtiles,
     fill_tile_url,
     tile_ranges,
+)
+from tethys_basemaps.tokens import (
+    build_completion_details,
+    create_capture_credential_token,
+    get_basemap_from_completion_token,
+    get_capture_from_credential_token,
+    get_worker_url,
 )
 from tethys_compute.models import DaskScheduler
 from tethys_services.models import SecureMapService
@@ -76,17 +88,6 @@ SECURE_MAX_RATE = settings.BASEMAP_CAPTURE_MAX_RATE
 PROXY_CAPTURE_MAX_RATE = settings.BASEMAP_CAPTURE_PROXY_MAX_RATE
 PROXY_CAPTURE_WARN_TILES = settings.BASEMAP_CAPTURE_PROXY_WARN_TILES
 TILE_SECONDS = 0.1
-CREDENTIAL_TOKEN_SALT = "tethys_basemaps.capture_credentials"
-
-
-def _capture_token(capture, user):
-    """
-    A signed token that lets a capture's dask worker get its credentials.
-    """
-    return signing.dumps(
-        {"capture": capture.pk, "file": capture.mbtiles_file.name, "user": user.pk},
-        salt=CREDENTIAL_TOKEN_SALT,
-    )
 
 
 def _get_capture_app(request, package):
@@ -116,12 +117,6 @@ def _get_capture_app(request, package):
     return app, None
 
 
-def _worker_url(request, path):
-    """An absolute Tethys url for Dask workers to use."""
-    base = settings.BASEMAP_WORKER_SERVER_URL
-    return base.rstrip("/") + path if base else request.build_absolute_uri(path)
-
-
 def _credential_user(capture, fallback):
     return capture.created_by or fallback
 
@@ -138,61 +133,9 @@ def _capture_from_token(request):
             None,
             JsonResponse({"error": "A capture token is required."}, status=401),
         )
-    try:
-        # Verify the token and get the claim containing the capture and user info
-        claim = signing.loads(
-            token,
-            salt=CREDENTIAL_TOKEN_SALT,
-            max_age=settings.BASEMAP_CAPTURE_CREDENTIAL_MAX_AGE,
-        )
-    except signing.BadSignature:
-        return (
-            None,
-            None,
-            JsonResponse({"error": "Invalid or expired capture token."}, status=401),
-        )
-
-    capture = (
-        BasemapCapture.objects.select_related("source", "secure_source")
-        .filter(pk=claim.get("capture"))
-        .first()
-    )
-    if (
-        capture is None
-        or capture.status != BasemapCapture.StatusChoices.PROCESSING
-        or capture.mbtiles_file.name != claim.get("file")
-    ):
-        return (
-            None,
-            None,
-            JsonResponse(
-                {"error": "This capture run is no longer processing."}, status=410
-            ),
-        )
-
-    user = get_user_model().objects.filter(pk=claim.get("user")).first()
-    if not can_capture(user):
-        return (
-            None,
-            None,
-            JsonResponse(
-                {
-                    "error": "The user who started this capture can no longer capture basemaps."
-                },
-                status=403,
-            ),
-        )
-    if capture.source is None and capture.secure_source is None:
-        return (
-            None,
-            None,
-            JsonResponse(
-                {
-                    "error": "The basemap this capture is downloaded from no longer exists."
-                },
-                status=409,
-            ),
-        )
+    capture, user, error_text, error_status = get_capture_from_credential_token(token)
+    if error_text:
+        return None, None, JsonResponse({"error": error_text}, status=error_status)
     return capture, user, None
 
 
@@ -269,8 +212,10 @@ def _capture_layer(request, capture, user, rate):
             raise ValueError(f"Unexpected capture proxy URL shape: {path}")
         layer.update(
             {
-                "urls": [_worker_url(request, path[: -len(suffix)]) + "{z}/{x}/{y}"],
-                "headers": {"Authorization": f"Bearer {_capture_token(capture, user)}"},
+                "urls": [get_worker_url(request, path[: -len(suffix)]) + "{z}/{x}/{y}"],
+                "headers": {
+                    "Authorization": f"Bearer {create_capture_credential_token(capture, user)}"
+                },
                 "cancel_on_gone": True,
                 "fetch": dict(
                     getattr(
@@ -283,10 +228,10 @@ def _capture_layer(request, capture, user, rate):
         layer.update(
             {
                 "credentials": {
-                    "url": _worker_url(
+                    "url": get_worker_url(
                         request, reverse("basemaps:capture_credentials")
                     ),
-                    "token": _capture_token(capture, user),
+                    "token": create_capture_credential_token(capture, user),
                 },
                 "fetch": dict(
                     getattr(
@@ -547,13 +492,13 @@ def capture_upload(request):
         )
     except Exception as e:
         log.exception("Basemap capture %s failed to build", capture.pk)
-        BasemapCapture.objects.filter(pk=capture.pk).update(
-            status=BasemapCapture.StatusChoices.FAILED, error_message=str(e)
-        )
+        _mark_basemap_as_failed(capture, str(e))
         job = None
 
     if job:
-        BasemapCapture.objects.filter(pk=capture.pk).update(job=job)
+        BasemapCapture.objects.filter(pk=capture.pk, run_id=capture.run_id).update(
+            job=job
+        )
     capture.refresh_from_db()
     return _capture_response(capture, len(entries))
 
@@ -752,6 +697,7 @@ def _submit_server_download(capture, source, request, resume=False):
             result_path=capture.result_path,
             non_dask_result_handler=capture.apply_build_result,
             dask_scheduler=capture.dask_scheduler,
+            notify=build_completion_details(capture, request),
             progress_path=capture.progress_path,
             concurrency=concurrency,
             cancel_path=capture.cancel_path,
@@ -759,13 +705,13 @@ def _submit_server_download(capture, source, request, resume=False):
         )
     except Exception as e:
         log.exception("Could not start server download for capture %s", capture.pk)
-        BasemapCapture.objects.filter(pk=capture.pk).update(
-            status=BasemapCapture.StatusChoices.FAILED, error_message=str(e)
-        )
+        _mark_basemap_as_failed(capture, str(e))
         job = None
 
     if job:
-        BasemapCapture.objects.filter(pk=capture.pk).update(job=job)
+        BasemapCapture.objects.filter(pk=capture.pk, run_id=capture.run_id).update(
+            job=job
+        )
     capture.refresh_from_db()
 
 
@@ -839,32 +785,35 @@ def capture_restart(request, capture_id):
     except (BrowserOnlySource, ValueError) as e:
         return HttpResponseBadRequest(str(e))
 
-    resume = capture.can_resume()
-    fields = {
-        "status": BasemapCapture.StatusChoices.PROCESSING,
-        "error_message": "",
-        "job": None,
-    }
-    if not resume:
-        # A fresh run gets its own files: a cancelled task may still be shutting down,
-        # and one cancelled while queued never removes its cancel flag.
-        fields["mbtiles_file"] = capture.unique_output_name(capture.name)
+    with transaction.atomic():
+        current = BasemapCapture.objects.select_for_update().get(pk=capture.pk)
+        if current.status != capture.status or current.run_id != capture.run_id:
+            return JsonResponse(
+                {
+                    "error": "The capture changed while restarting. Refresh and try again."
+                },
+                status=409,
+            )
+        resume = capture.can_resume()
+        fields = {
+            "run_id": create_new_run_id(),
+            "status": BasemapCapture.StatusChoices.PROCESSING,
+            "error_message": "",
+            "job": None,
+            "updated_at": timezone.now(),
+        }
+        if resume:
+            remove_files(
+                capture.result_path, capture.progress_path, capture.cancel_path
+            )
+        else:
+            # A fresh run gets its own files: a cancelled task may still be shutting down,
+            # and one cancelled while queued never removes its cancel flag.
+            fields["mbtiles_file"] = capture.unique_output_name(capture.name)
 
-    # Only claim it if it's still in the state we checked: if there is more than one restart,
-    # the database lets just one of these updates match, and the other gets a 409
-    claimed = BasemapCapture.objects.filter(
-        pk=capture.pk, status=capture.status
-    ).update(**fields)
-    if not claimed:
-        return JsonResponse(
-            {"error": "The capture changed while restarting. Refresh and try again."},
-            status=409,
-        )
+        BasemapCapture.objects.filter(pk=capture.pk).update(**fields)
 
     capture.refresh_from_db()
-    if resume:
-        # Clear out any left over files from the last run before starting a new one
-        remove_files(capture.result_path, capture.progress_path, capture.cancel_path)
     _submit_server_download(capture, source, request, resume=resume)
 
     total = count_tiles(
@@ -875,8 +824,8 @@ def capture_restart(request, capture_id):
     return _capture_response(capture, total)
 
 
-# csrf_exempt is used here because Dask workers don't get authenticated
-@csrf_exempt
+@mfa_exempt
+@csrf_exempt  # csrf_exempt is used here because Dask workers don't get authenticated
 @require_POST
 @sensitive_variables("templates", "headers")
 def capture_credentials(request):
@@ -907,6 +856,7 @@ def capture_credentials(request):
     return response
 
 
+@mfa_exempt
 @sensitive_variables("templates", "headers", "url")
 def capture_tile_proxy(request, z, x, y):
     """
@@ -979,3 +929,28 @@ def capture_tile_proxy(request, z, x, y):
             response[header] = upstream_response.headers[header]
     response["Cache-Control"] = "no-store"
     return response
+
+
+@mfa_exempt
+@csrf_exempt
+@require_POST
+def job_complete(request):
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme == "Bearer" and token:
+        basemap = get_basemap_from_completion_token(token)
+        if basemap is not None:
+            run_id = basemap.run_id
+            basemap.refresh_status(check_dask=False)
+            if basemap.run_id != run_id:
+                return HttpResponse(status=204)
+            try:
+                error = json.loads(request.body).get("error")[:2000]
+            except (AttributeError, TypeError, ValueError):
+                error = None
+
+            if error and _mark_basemap_as_failed(
+                basemap,
+                f"The job failed on the Dask worker before it could save its result.\n{error}",
+            ):
+                delete_safely(getattr(basemap, "progress_path", None))
+    return HttpResponse(status=204)
