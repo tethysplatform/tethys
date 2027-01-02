@@ -387,7 +387,19 @@ function update_workflow_nodes_row(table_elem){
     var target_selector = "#" + $(table_elem).attr('id') + " td .workflow-nodes-graph";
     var error_selector = target_selector + ' .loading-error';
     var update_url = base_ajax_url + job_id + '/update-workflow-nodes-row';
-    var active_statuses = $(table_elem).data('active-statuses');
+    var active_statuses = $(table).data('active-statuses');
+
+    // update_row() calls this function too, so keep only one pending update per row.
+    function cancel_update(){
+        clearTimeout($(table_elem).data('update-timer'));
+    }
+    function schedule_update(){
+        cancel_update();
+        $(table_elem).data('update-timer', setTimeout(function(){
+            update_workflow_nodes_row(table_elem);
+        }, refresh_interval));
+    }
+    cancel_update();
 
     $.ajax({
         method: 'POST',
@@ -404,9 +416,7 @@ function update_workflow_nodes_row(table_elem){
             // Update again?
             status = json.status;
             if(active_statuses.includes(status)){
-                setTimeout(function(){
-                    update_workflow_nodes_row(table_elem);
-                }, refresh_interval);
+                schedule_update();
             }
         }
         else
@@ -415,9 +425,7 @@ function update_workflow_nodes_row(table_elem){
             $(error_selector).html('An unexpected error occurred while updating. Trying again in '
                                    + refresh_interval / 1000 + ' seconds.');
             // Update again
-            setTimeout(function(){
-                update_workflow_nodes_row(table_elem);
-            }, refresh_interval);
+            schedule_update();
         }
     });
 }
